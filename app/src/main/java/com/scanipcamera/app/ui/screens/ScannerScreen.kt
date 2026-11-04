@@ -801,20 +801,11 @@ fun ScannerScreen(
                             phoneIp = wifiInfo.ipAddress,
                             phoneMask = wifiInfo.subnetMask,
                             isIpConflict = conflictingIps.contains(device.ipv4Address),
+                            onLiveViewClick = { viewModel.openLiveViewDialog(device) },
                             onConfigureClick = { viewModel.openConfigDialog(device) },
+                            onPlaybackClick = { viewModel.openPlaybackDialog(device) },
                             onSettingsClick = { viewModel.openSettingsDialog(device) },
                             onActivateClick = { viewModel.openActivationDialog(device) },
-                            onRtspClick = {
-                                if (device.brand == com.scanipcamera.app.data.model.DeviceBrand.DAHUA ||
-                                    device.brand == com.scanipcamera.app.data.model.DeviceBrand.KBVISION ||
-                                    device.brand == com.scanipcamera.app.data.model.DeviceBrand.IMOU ||
-                                    device.sdkPort == 37777
-                                ) {
-                                    viewModel.openLiveViewDialog(device)
-                                } else {
-                                    viewModel.openRtspDialog(device)
-                                }
-                            },
                             onDiagnosticClick = { viewModel.openDiagnosticDialog(device) },
                             onWanPortClick = { viewModel.openWanPortDialog(device) },
                             onRebootClick = { viewModel.openRebootDialog(device) },
@@ -896,9 +887,9 @@ fun ScannerScreen(
         )
     }
 
-    // Dahua Live View Dialog (NetSDK + PlaySDK)
+    // Universal Live Player Dialog (RTSP Stream + Dahua NetSDK)
     liveViewDevice?.let { device ->
-        com.scanipcamera.app.ui.components.DahuaLiveViewDialog(
+        UniversalLivePlayerDialog(
             device = device,
             defaultUser = defaultUser,
             defaultPassword = defaultPassword,
