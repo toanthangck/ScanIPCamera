@@ -1,17 +1,28 @@
 package com.scanipcamera.app.ui.components
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.media.MediaScannerConnection
+import android.os.Environment
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,8 +32,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,18 +48,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.RtspHelper
 import com.scanipcamera.app.data.model.RtspStreamInfo
 import com.scanipcamera.app.data.player.DahuaLivePlayerManager
-import com.scanipcamera.app.ui.theme.SuccessGreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Trình phát trực tiếp mặc định sử dụng thư viện SDK lõi (NetSDK / PlaySDK).
- * Đã loại bỏ hoàn toàn ExoPlayer / RTSP stream engine nội bộ để tối ưu hóa hiệu năng,
- * giảm dung lượng APK tối đa và khai thác trực tiếp luồng giải mã phần cứng từ SDK lõi.
+ * Trình phát trực tiếp camera sử dụng thư viện SDK lõi (NetSDK / PlaySDK).
+ * Hỗ trợ chế độ xem toàn màn hình (Fullscreen) tự động xoay ngang, ẩn thanh điều hướng,
+ * tối ưu hóa hiệu năng và loại bỏ các chi tiết thừa thãi để giao diện gọn gàng, hiện đại.
  */
 @Composable
 fun UniversalLivePlayerDialog(
@@ -72,8 +94,8 @@ fun UniversalLivePlayerDialog(
     var selectedChannel by remember { mutableIntStateOf(0) }
     var totalChannels by remember { mutableIntStateOf(if (device.channelCount > 0) device.channelCount else 1) }
 
-    // 0: Luồng phụ (Mượt mà), 1: Luồng chính (Full HD) - Mặc định luồng phụ để tốc độ mở tức thì
-    var isSubStream by remember { mutableStateOf(true) }
+    // Mặc định luôn sử dụng luồng phụ (Sub-stream) để tối ưu hóa tốc độ mở tức thì và độ mượt
+    val isSubStream = true
 
     val streams = remember(device, username, password, selectedChannel) {
         RtspHelper.generateStreams(device, username, password, channel = selectedChannel + 1)
@@ -87,6 +109,10 @@ fun UniversalLivePlayerDialog(
 
     val dahuaPlayer = remember { DahuaLivePlayerManager() }
     var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+
+    // Trạng thái toàn màn hình (Fullscreen)
+    var isFullscreen by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
 
     fun playSdkStream(channel: Int, subStream: Boolean) {
         val sv = surfaceViewRef ?: return
@@ -114,17 +140,96 @@ fun UniversalLivePlayerDialog(
                 isConnecting = false
                 isPlaying = started
                 if (!started) {
-                    errorMessage = "Không thể phát kênh ${channel + 1} qua SDK lõi. Vui lòng kiểm tra mật khẩu hoặc thử luồng phụ."
+                    errorMessage = "Không thể phát kênh ${channel + 1} qua SDK lõi. Vui lòng kiểm tra mật khẩu hoặc thử mở bằng VLC."
                 }
             }
         }
     }
 
-    // Tự động kích hoạt phát khi thay đổi kênh, luồng hoặc nhấn thử lại
-    LaunchedEffect(selectedChannel, isSubStream, retryTrigger) {
+    fun takeSnapshot() {
+        coroutineScope.launch {
+            try {
+                val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                val appDir = File(picturesDir, "ScanIPCamera")
+                if (!appDir.exists()) appDir.mkdirs()
+                val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                val file = File(appDir, "LIVE_${device.ipv4Address.replace('.', '_')}_CH${selectedChannel + 1}_$timeStamp.jpg")
+                val success = dahuaPlayer.captureSnapshot(file)
+                if (success) {
+                    MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
+                    Toast.makeText(context, "Đã lưu ảnh: ${file.name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Không thể chụp ảnh từ SDK", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Lỗi chụp ảnh: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Tự động kích hoạt phát khi thay đổi kênh hoặc nhấn thử lại
+    LaunchedEffect(selectedChannel, retryTrigger) {
         surfaceViewRef?.let {
             playSdkStream(selectedChannel, isSubStream)
         }
+    }
+
+    // Tự động ẩn thanh công cụ sau 4s khi đang ở chế độ toàn màn hình
+    LaunchedEffect(isFullscreen, showControls, isPlaying) {
+        if (isFullscreen && showControls && isPlaying) {
+            delay(4000)
+            showControls = false
+        }
+    }
+
+    // Xử lý xoay màn hình và ẩn thanh hệ thống khi bật/tắt toàn màn hình
+    val activity = remember(context) { context.findActivity() }
+    val view = LocalView.current
+
+    DisposableEffect(isFullscreen) {
+        val window = activity?.window
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+
+        if (isFullscreen) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            window?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            dialogWindow?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, view)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            window?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+            dialogWindow?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            window?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+            dialogWindow?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    // Nhấn phím Back khi đang ở Fullscreen sẽ thoát Fullscreen về dialog dọc thay vì đóng dialog
+    BackHandler(enabled = isFullscreen) {
+        isFullscreen = false
     }
 
     val colorScheme = MaterialTheme.colorScheme
@@ -138,89 +243,37 @@ fun UniversalLivePlayerDialog(
             } catch (_: Exception) {}
             onDismiss()
         },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = !isFullscreen
+        )
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f)
-                .clip(shapes.large),
-            shape = shapes.large,
-            color = colorScheme.surface,
-            tonalElevation = 4.dp,
-            border = BorderStroke(1.dp, colorScheme.outlineVariant)
+            modifier = if (isFullscreen) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier
+                    .fillMaxWidth(0.96f)
+                    .fillMaxHeight(0.92f)
+                    .clip(shapes.large)
+            },
+            shape = if (isFullscreen) RectangleShape else shapes.large,
+            color = if (isFullscreen) Color.Black else colorScheme.surface,
+            tonalElevation = if (isFullscreen) 0.dp else 4.dp,
+            border = if (isFullscreen) null else BorderStroke(1.dp, colorScheme.outlineVariant)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-
-                // 1. TOP HEADER BAR
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colorScheme.surfaceContainer)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Surface(
-                            shape = shapes.extraSmall,
-                            color = device.brand.badgeColor
-                        ) {
-                            Text(
-                                text = device.brand.displayName.uppercase(),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column {
-                            Text(
-                                text = device.model.ifBlank { "Camera ${device.brand.displayName}" },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${device.ipv4Address} • SDK Port: ${if (device.sdkPort > 0) device.sdkPort else 37777}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            try {
-                                dahuaPlayer.stopPlay()
-                                dahuaPlayer.logout()
-                            } catch (_: Exception) {}
-                            onDismiss()
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Đóng",
-                            modifier = Modifier.size(18.dp),
-                            tint = colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // 2. VIDEO DISPLAY CONTAINER (16:9 Aspect Ratio) - SDK LÕI
+            if (isFullscreen) {
+                // ==================== BỐ CỤC TOÀN MÀN HÌNH (FULLSCREEN) ====================
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .background(Color.Black),
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showControls = !showControls
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     AndroidView(
@@ -250,12 +303,12 @@ fun UniversalLivePlayerDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
-                                Spacer(modifier = Modifier.height(6.dp))
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Đang kết nối thư viện SDK lõi...",
+                                    text = "Đang tải luồng trực tiếp...",
                                     color = Color.White,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -268,32 +321,32 @@ fun UniversalLivePlayerDialog(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(Color.Black.copy(alpha = 0.85f))
-                                .padding(12.dp),
+                                .padding(16.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = colorScheme.error, modifier = Modifier.size(28.dp))
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = colorScheme.error, modifier = Modifier.size(36.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = err,
                                     color = Color.White,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = { retryTrigger++ },
                                         shape = shapes.small,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(28.dp)
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp)
                                     ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(12.dp))
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text("Thử lại", style = MaterialTheme.typography.labelSmall)
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Thử lại", style = MaterialTheme.typography.labelMedium)
                                     }
 
                                     currentStream?.let { st ->
@@ -306,12 +359,12 @@ fun UniversalLivePlayerDialog(
                                                 )
                                             },
                                             shape = shapes.small,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            modifier = Modifier.height(28.dp)
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
                                         ) {
-                                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(12.dp))
-                                            Spacer(modifier = Modifier.width(3.dp))
-                                            Text("Mở VLC ngoài", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Mở VLC", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -319,232 +372,535 @@ fun UniversalLivePlayerDialog(
                         }
                     }
 
-                    // Watermark / Mode Tag
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp),
-                        shape = shapes.extraSmall,
-                        color = Color.Black.copy(alpha = 0.65f)
+                    // Floating Controls Overlay (Top bar & Quick action buttons)
+                    AnimatedVisibility(
+                        visible = showControls,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Text(
-                            text = "NetSDK • PlaySDK (Lõi SDK)",
-                            color = SuccessGreen,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
-                        )
-                    }
-                }
-
-                // 3. CONTROLS & STREAM SELECTION (Scrollable body)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-
-                    // STREAM TYPE SELECTION CHIPS (Luồng phụ vs Luồng chính)
-                    Text(
-                        text = "Chọn luồng truyền hình ảnh (SDK lõi):",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = isSubStream,
-                            onClick = {
-                                isSubStream = true
-                                retryTrigger++
-                            },
-                            shape = shapes.small,
-                            label = {
-                                Text(
-                                    text = "Luồng phụ (Mượt mà, nhanh)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSubStream) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(13.dp))
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        FilterChip(
-                            selected = !isSubStream,
-                            onClick = {
-                                isSubStream = false
-                                retryTrigger++
-                            },
-                            shape = shapes.small,
-                            label = {
-                                Text(
-                                    text = "Luồng chính (Full HD)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (!isSubStream) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.HighQuality, contentDescription = null, modifier = Modifier.size(13.dp))
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    // NVR CHANNEL SELECTION (If Multi-channel recorder)
-                    if (totalChannels > 1) {
-                        Text(
-                            text = "Kênh đầu ghi (${selectedChannel + 1}/$totalChannels):",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            (0 until totalChannels).forEach { ch ->
-                                val isChSelected = (selectedChannel == ch)
-                                FilterChip(
-                                    selected = isChSelected,
-                                    onClick = {
-                                        selectedChannel = ch
-                                        retryTrigger++
-                                    },
-                                    shape = shapes.small,
-                                    label = { Text("CH ${ch + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
-                                )
-                            }
-                        }
-                    }
-
-                    // CREDENTIALS INPUT ROW
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = colorScheme.surfaceContainer),
-                        shape = shapes.medium,
-                        border = BorderStroke(0.8.dp, colorScheme.outlineVariant)
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Top Bar Overlay
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent)
+                                        )
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                OutlinedTextField(
-                                    value = username,
-                                    onValueChange = { username = it },
-                                    label = { Text("Tài khoản", style = MaterialTheme.typography.labelSmall) },
-                                    singleLine = true,
-                                    shape = shapes.small,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = password,
-                                    onValueChange = { password = it },
-                                    label = { Text("Mật khẩu", style = MaterialTheme.typography.labelSmall) },
-                                    singleLine = true,
-                                    shape = shapes.small,
-                                    visualTransformation = if (!passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    trailingIcon = {
-                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                            Icon(
-                                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(
-                                    onClick = {
-                                        retryTrigger++
-                                    },
-                                    modifier = Modifier.height(48.dp),
-                                    shape = shapes.small,
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Tải lại", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    // ACTION BUTTON TOOLBAR
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // Button 1: Copy RTSP URL
-                        OutlinedButton(
-                            onClick = {
-                                currentStream?.rtspUrl?.let { url ->
-                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("RTSP URL", url))
-                                    Toast.makeText(context, "Đã sao chép link RTSP", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.weight(1f).height(34.dp),
-                            shape = shapes.small,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("Sao chép link", style = MaterialTheme.typography.labelSmall)
-                        }
-
-                        // Button 2: Open External Player (VLC / MX Player)
-                        FilledTonalButton(
-                            onClick = {
-                                currentStream?.rtspUrl?.let { url ->
-                                    RtspHelper.openInExternalPlayer(
-                                        context = context,
-                                        rtspUrl = url,
-                                        title = "${device.brand.displayName} - ${device.model}"
+                                    IconButton(
+                                        onClick = { isFullscreen = false },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowBack,
+                                            contentDescription = "Thoát toàn màn hình",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Surface(
+                                        shape = shapes.extraSmall,
+                                        color = device.brand.badgeColor
+                                    ) {
+                                        Text(
+                                            text = device.brand.displayName.uppercase(),
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${device.model.ifBlank { "Camera" }} • ${device.ipv4Address}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            },
-                            modifier = Modifier.weight(1.1f).height(34.dp),
-                            shape = shapes.small,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+
+                                // Right Controls in Top Bar: Channel Selector + Snapshot + Reload + Exit Fullscreen
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (totalChannels > 1) {
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            (0 until totalChannels).forEach { ch ->
+                                                val isSelected = selectedChannel == ch
+                                                Surface(
+                                                    shape = shapes.small,
+                                                    color = if (isSelected) colorScheme.primary else Color.Black.copy(alpha = 0.6f),
+                                                    border = BorderStroke(1.dp, if (isSelected) colorScheme.primary else Color.White.copy(alpha = 0.4f)),
+                                                    modifier = Modifier.clickable {
+                                                        selectedChannel = ch
+                                                        retryTrigger++
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = "CH ${ch + 1}",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Snapshot button
+                                    IconButton(
+                                        onClick = { takeSnapshot() },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CameraAlt,
+                                            contentDescription = "Chụp ảnh",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    // Refresh button
+                                    IconButton(
+                                        onClick = { retryTrigger++ },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Tải lại",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    // Exit Fullscreen button
+                                    IconButton(
+                                        onClick = { isFullscreen = false },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FullscreenExit,
+                                            contentDescription = "Thu nhỏ",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Bottom Hint Overlay
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(16.dp),
+                                shape = shapes.small,
+                                color = Color.Black.copy(alpha = 0.6f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.TouchApp,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Chạm màn hình để ẩn/hiện công cụ",
+                                        color = Color.White.copy(alpha = 0.8f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // ==================== BỐ CỤC DẠNG CỬA SỔ (WINDOWED DIALOG) ====================
+                Column(modifier = Modifier.fillMaxSize()) {
+
+                    // 1. TOP HEADER BAR
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colorScheme.surfaceContainer)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("Mở VLC ngoài", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Surface(
+                                shape = shapes.extraSmall,
+                                color = device.brand.badgeColor
+                            ) {
+                                Text(
+                                    text = device.brand.displayName.uppercase(),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column {
+                                Text(
+                                    text = device.model.ifBlank { "Camera ${device.brand.displayName}" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${device.ipv4Address} • SDK Port: ${if (device.sdkPort > 0) device.sdkPort else 37777}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
-                        // Button 3: Playback (if Dahua or recorder and callback available)
-                        if (onOpenPlayback != null && isDahuaHardware) {
+                        IconButton(
+                            onClick = {
+                                try {
+                                    dahuaPlayer.stopPlay()
+                                    dahuaPlayer.logout()
+                                } catch (_: Exception) {}
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Đóng",
+                                modifier = Modifier.size(18.dp),
+                                tint = colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // 2. VIDEO DISPLAY CONTAINER (16:9 Aspect Ratio) - SDK LÕI
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                SurfaceView(ctx).apply {
+                                    surfaceViewRef = this
+                                    holder.addCallback(object : SurfaceHolder.Callback {
+                                        override fun surfaceCreated(h: SurfaceHolder) {
+                                            playSdkStream(selectedChannel, isSubStream)
+                                        }
+                                        override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h1: Int) {}
+                                        override fun surfaceDestroyed(h: SurfaceHolder) {
+                                            dahuaPlayer.stopPlay()
+                                        }
+                                    })
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        // Loading State Overlay
+                        if (isConnecting) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Đang kết nối SDK lõi...",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // Error Message Overlay
+                        errorMessage?.let { err ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.85f))
+                                    .padding(12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = colorScheme.error, modifier = Modifier.size(28.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = err,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { retryTrigger++ },
+                                            shape = shapes.small,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(12.dp))
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text("Thử lại", style = MaterialTheme.typography.labelSmall)
+                                        }
+
+                                        currentStream?.let { st ->
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    RtspHelper.openInExternalPlayer(
+                                                        context = context,
+                                                        rtspUrl = st.rtspUrl,
+                                                        title = "${device.brand.displayName} - ${st.title}"
+                                                    )
+                                                },
+                                                shape = shapes.small,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text("Mở VLC ngoài", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Nút Toàn màn hình nhanh (Góc dưới bên phải màn hình video)
+                        IconButton(
+                            onClick = { isFullscreen = true },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .size(32.dp)
+                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Toàn màn hình",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // 3. CONTROLS (Thân cuộn nội dung)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+
+                        // KÊNH ĐẦU GHI (NVR CHANNEL SELECTION - Nếu là đầu ghi nhiều kênh)
+                        if (totalChannels > 1) {
+                            Text(
+                                text = "Kênh đầu ghi (${selectedChannel + 1}/$totalChannels):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                (0 until totalChannels).forEach { ch ->
+                                    val isChSelected = (selectedChannel == ch)
+                                    FilterChip(
+                                        selected = isChSelected,
+                                        onClick = {
+                                            selectedChannel = ch
+                                            retryTrigger++
+                                        },
+                                        shape = shapes.small,
+                                        label = { Text("CH ${ch + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // KHỐI NHẬP TÀI KHOẢN & MẬT KHẨU
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = colorScheme.surfaceContainer),
+                            shape = shapes.medium,
+                            border = BorderStroke(0.8.dp, colorScheme.outlineVariant)
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = username,
+                                        onValueChange = { username = it },
+                                        label = { Text("Tài khoản", style = MaterialTheme.typography.labelSmall) },
+                                        singleLine = true,
+                                        shape = shapes.small,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = password,
+                                        onValueChange = { password = it },
+                                        label = { Text("Mật khẩu", style = MaterialTheme.typography.labelSmall) },
+                                        singleLine = true,
+                                        shape = shapes.small,
+                                        visualTransformation = if (!passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        trailingIcon = {
+                                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                                Icon(
+                                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            retryTrigger++
+                                        },
+                                        modifier = Modifier.height(48.dp),
+                                        shape = shapes.small,
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Tải lại", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        // THANH NÚT THAO TÁC (ACTION TOOLBAR)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            // Nút 1: Toàn màn hình
                             Button(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenPlayback(selectedChannel)
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colorScheme.tertiary,
-                                    contentColor = colorScheme.onTertiary
-                                ),
-                                modifier = Modifier.weight(1f).height(34.dp),
+                                onClick = { isFullscreen = true },
+                                modifier = Modifier.weight(1.15f).height(34.dp),
                                 shape = shapes.small,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
-                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text("Xem lại", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("Toàn màn hình", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Nút 2: Mở VLC ngoài
+                            FilledTonalButton(
+                                onClick = {
+                                    currentStream?.rtspUrl?.let { url ->
+                                        RtspHelper.openInExternalPlayer(
+                                            context = context,
+                                            rtspUrl = url,
+                                            title = "${device.brand.displayName} - ${device.model}"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.weight(1.05f).height(34.dp),
+                                shape = shapes.small,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Mở VLC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Nút 3: Xem lại (Nếu thiết bị là Dahua/KBVision/Imou và có hàm gọi)
+                            if (onOpenPlayback != null && isDahuaHardware) {
+                                Button(
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenPlayback(selectedChannel)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colorScheme.tertiary,
+                                        contentColor = colorScheme.onTertiary
+                                    ),
+                                    modifier = Modifier.weight(0.95f).height(34.dp),
+                                    shape = shapes.small,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("Xem lại", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            // Nút 4: Sao chép link RTSP
+                            OutlinedButton(
+                                onClick = {
+                                    currentStream?.rtspUrl?.let { url ->
+                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cb.setPrimaryClip(ClipData.newPlainText("RTSP URL", url))
+                                        Toast.makeText(context, "Đã sao chép link RTSP", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(0.95f).height(34.dp),
+                                shape = shapes.small,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Sao chép", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -552,4 +908,16 @@ fun UniversalLivePlayerDialog(
             }
         }
     }
+}
+
+/**
+ * Helper tìm Activity từ Context một cách an toàn
+ */
+private fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
