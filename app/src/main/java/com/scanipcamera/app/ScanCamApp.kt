@@ -10,7 +10,22 @@ class ScanCamApp : Application() {
     override fun onCreate() {
         super.onCreate()
         installOemCrashGuardian()
-        Log.i(TAG, "ScanCamApp initialized with OEM crash guardian")
+
+        // Initialize Dahua NetSDK
+        try {
+            com.scanipcamera.app.data.scanner.DahuaNetSdkManager.init()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Dahua NetSDK init deferred: ${t.message}")
+        }
+
+        // Initialize Hikvision & EZVIZ Mobile SDK
+        try {
+            com.scanipcamera.app.data.player.HikvisionEzvizSdkManager.initSdk(this)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hikvision/EZVIZ SDK init deferred: ${t.message}")
+        }
+
+        Log.i(TAG, "ScanCamApp initialized with OEM crash guardian and camera SDKs")
     }
 
     /**
