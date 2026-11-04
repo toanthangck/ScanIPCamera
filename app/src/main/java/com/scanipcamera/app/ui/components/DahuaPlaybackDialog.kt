@@ -222,7 +222,7 @@ fun DahuaPlaybackDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.96f),
+                .fillMaxHeight(0.92f),
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
@@ -281,7 +281,7 @@ fun DahuaPlaybackDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
+                        .height(155.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
@@ -413,7 +413,7 @@ fun DahuaPlaybackDialog(
                                     startPlaybackFromCurrentTime()
                                 }
                             },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 imageVector = if (isPaused || !isPlaying) Icons.Default.PlayArrow else Icons.Default.Pause,
@@ -432,7 +432,7 @@ fun DahuaPlaybackDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(26.dp)
                         ) {
                             Text("1/2x", fontSize = 10.sp)
                         }
@@ -449,7 +449,7 @@ fun DahuaPlaybackDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(26.dp)
                         ) {
                             Text(currentSpeedText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
@@ -464,7 +464,7 @@ fun DahuaPlaybackDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(26.dp)
                         ) {
                             Icon(Icons.Default.FastForward, contentDescription = "Tua nhanh", modifier = Modifier.size(13.dp))
                         }
@@ -485,7 +485,7 @@ fun DahuaPlaybackDialog(
                                     }
                                 }
                             },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = "Chụp ảnh", modifier = Modifier.size(17.dp))
                         }
@@ -537,7 +537,7 @@ fun DahuaPlaybackDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(32.dp),
+                            modifier = Modifier.height(26.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = if (isDownloading) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
                             )

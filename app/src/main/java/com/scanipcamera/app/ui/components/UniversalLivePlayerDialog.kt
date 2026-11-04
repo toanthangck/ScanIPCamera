@@ -3,10 +3,9 @@ package com.scanipcamera.app.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
 import android.view.SurfaceView
 import android.widget.Toast
-import android.widget.VideoView
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -34,6 +33,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.ui.PlayerView
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.RtspHelper
@@ -43,10 +49,10 @@ import kotlinx.coroutines.launch
 
 enum class LivePlayerMode {
     DAHUA_NETSDK,
-    RTSP_STREAM
+    EXOPLAYER_RTSP
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(UnstableApi::class)
 @Composable
 fun UniversalLivePlayerDialog(
     device: CameraDevice,
@@ -69,8 +75,9 @@ fun UniversalLivePlayerDialog(
         device.sdkPort == 37777
     }
 
+    // Default player mode: Dahua NetSDK for Dahua hardware, ExoPlayer RTSP for all other cameras
     var playerMode by remember {
-        mutableStateOf(if (isDahuaHardware) LivePlayerMode.DAHUA_NETSDK else LivePlayerMode.RTSP_STREAM)
+        mutableStateOf(if (isDahuaHardware) LivePlayerMode.DAHUA_NETSDK else LivePlayerMode.EXOPLAYER_RTSP)
     }
 
     var selectedChannel by remember { mutableIntStateOf(0) }
@@ -80,7 +87,7 @@ fun UniversalLivePlayerDialog(
         RtspHelper.generateStreams(device, username, password, channel = selectedChannel + 1)
     }
 
-    // Default to Sub-stream (index 1) for mobile bandwidth
+    // Default to Sub-stream (index 1) for mobile smoothness
     var selectedStreamIndex by remember { mutableIntStateOf(if (streams.size > 1) 1 else 0) }
     val currentStream: RtspStreamInfo? = streams.getOrNull(selectedStreamIndex) ?: streams.firstOrNull()
 
@@ -94,8 +101,52 @@ fun UniversalLivePlayerDialog(
     val dahuaPlayer = remember { DahuaLivePlayerManager() }
     var dahuaSurfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
 
-    // Native VideoView ref for RTSP
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    // Google ExoPlayer Media3 instance with H.264/H.265 RTSP over TCP
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            playWhenReady = true
+        }
+    }
+
+    // Listen to ExoPlayer lifecycle & events
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        isConnecting = true
+                        errorMessage = null
+                    }
+                    Player.STATE_READY -> {
+                        isConnecting = false
+                        isPlaying = true
+                        errorMessage = null
+                    }
+                    Player.STATE_ENDED -> {
+                        isPlaying = false
+                        isConnecting = false
+                    }
+                    Player.STATE_IDLE -> {}
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isConnecting = false
+                isPlaying = false
+                errorMessage = "Không thể phát luồng RTSP (${error.errorCodeName}). Vui lòng kiểm tra tài khoản/mật khẩu hoặc thử luồng phụ."
+            }
+        }
+        exoPlayer.addListener(listener)
+
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.release()
+            try {
+                dahuaPlayer.logout()
+            } catch (_: Exception) {}
+        }
+    }
 
     // Function to trigger Dahua NetSDK play
     fun playDahuaNetSdk(ch: Int, subStream: Boolean) {
@@ -127,37 +178,33 @@ fun UniversalLivePlayerDialog(
         }
     }
 
-    // Auto update RTSP VideoView when stream URL or retryTrigger changes
+    // Auto-update ExoPlayer stream when RTSP URL or trigger changes
     LaunchedEffect(currentStream?.rtspUrl, retryTrigger, playerMode) {
-        if (playerMode == LivePlayerMode.RTSP_STREAM) {
+        if (playerMode == LivePlayerMode.EXOPLAYER_RTSP) {
             val url = currentStream?.rtspUrl
-            val vv = videoViewRef
-            if (vv != null && !url.isNullOrBlank()) {
+            if (!url.isNullOrBlank()) {
                 isConnecting = true
                 errorMessage = null
                 isPlaying = false
+
                 try {
-                    vv.stopPlayback()
-                    vv.setVideoURI(Uri.parse(url))
-                    vv.start()
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+
+                    val mediaSource = RtspMediaSource.Factory()
+                        .setForceUseRtpTcp(true) // Force TCP for reliable streaming without UDP packet loss
+                        .setTimeoutMs(10000)
+                        .createMediaSource(MediaItem.fromUri(url))
+
+                    exoPlayer.setMediaSource(mediaSource)
+                    exoPlayer.prepare()
+                    exoPlayer.play()
                 } catch (e: Exception) {
                     isConnecting = false
                     isPlaying = false
-                    errorMessage = "Lỗi khởi tạo RTSP: ${e.message}"
+                    errorMessage = "Lỗi khởi tạo ExoPlayer: ${e.message}"
                 }
             }
-        }
-    }
-
-    // Clean up when dialog dismissed
-    DisposableEffect(Unit) {
-        onDispose {
-            try {
-                videoViewRef?.stopPlayback()
-            } catch (_: Exception) {}
-            try {
-                dahuaPlayer.logout()
-            } catch (_: Exception) {}
         }
     }
 
@@ -168,8 +215,8 @@ fun UniversalLivePlayerDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.94f)
-                .clip(RoundedCornerShape(14.dp)),
+                .fillMaxHeight(0.92f)
+                .clip(RoundedCornerShape(12.dp)),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
         ) {
@@ -180,7 +227,7 @@ fun UniversalLivePlayerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -195,23 +242,23 @@ fun UniversalLivePlayerDialog(
                             Text(
                                 text = device.brand.displayName.uppercase(),
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.5.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Column {
                             Text(
                                 text = device.model.ifBlank { "Camera ${device.brand.displayName}" },
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Black,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "${device.ipv4Address} • Cổng RTSP:${device.rtspPort.takeIf { it > 0 } ?: 554}",
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -254,33 +301,16 @@ fun UniversalLivePlayerDialog(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        // Universal RTSP VideoView
+                        // Google ExoPlayer PlayerView (H.264 & H.265 RTSP)
                         AndroidView(
                             factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    videoViewRef = this
-                                    setOnPreparedListener { mp ->
-                                        isConnecting = false
-                                        isPlaying = true
-                                        errorMessage = null
-                                        mp.start()
-                                    }
-                                    setOnErrorListener { _, what, extra ->
-                                        isConnecting = false
-                                        isPlaying = false
-                                        errorMessage = "Bộ giải mã gốc Android không hỗ trợ định dạng này (Lỗi $what, $extra).\n(Do camera nén H.265/Smart Codec). Hãy bấm nút 'Mở bằng VLC' bên dưới để xem mượt mà."
-                                        true
-                                    }
-                                    currentStream?.rtspUrl?.let { url ->
-                                        try {
-                                            setVideoURI(Uri.parse(url))
-                                            start()
-                                        } catch (_: Exception) {}
-                                    }
+                                PlayerView(ctx).apply {
+                                    player = exoPlayer
+                                    useController = false
                                 }
                             },
-                            update = { vv ->
-                                videoViewRef = vv
+                            update = { pv ->
+                                pv.player = exoPlayer
                             },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -291,16 +321,16 @@ fun UniversalLivePlayerDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.55f)),
+                                .background(Color.Black.copy(alpha = 0.50f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                                Spacer(modifier = Modifier.height(6.dp))
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                                Spacer(modifier = Modifier.height(5.dp))
                                 Text(
-                                    text = if (playerMode == LivePlayerMode.DAHUA_NETSDK) "Đang kết nối NetSDK..." else "Đang mở luồng RTSP...",
+                                    text = if (playerMode == LivePlayerMode.DAHUA_NETSDK) "Đang kết nối NetSDK..." else "Đang mở luồng ExoPlayer H.265/H.264...",
                                     color = Color.White,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -312,7 +342,7 @@ fun UniversalLivePlayerDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.80f))
+                                .background(Color.Black.copy(alpha = 0.82f))
                                 .padding(12.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -320,41 +350,26 @@ fun UniversalLivePlayerDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(30.dp))
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(28.dp))
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = err,
                                     color = Color.White,
-                                    fontSize = 11.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Normal,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            retryTrigger++
-                                            if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                                playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
-                                            } else {
-                                                currentStream?.rtspUrl?.let { url ->
-                                                    videoViewRef?.let { vv ->
-                                                        try {
-                                                            vv.stopPlayback()
-                                                            vv.setVideoURI(Uri.parse(url))
-                                                            vv.start()
-                                                        } catch (_: Exception) {}
-                                                    }
-                                                }
-                                            }
-                                        },
+                                        onClick = { retryTrigger++ },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
                                     ) {
                                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(12.dp))
                                         Spacer(modifier = Modifier.width(3.dp))
-                                        Text("Thử lại", fontSize = 10.5.sp)
+                                        Text("Thử lại", fontSize = 10.sp)
                                     }
 
                                     currentStream?.let { st ->
@@ -367,12 +382,12 @@ fun UniversalLivePlayerDialog(
                                                 )
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.height(30.dp)
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(28.dp)
                                         ) {
-                                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(13.dp))
+                                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(12.dp))
                                             Spacer(modifier = Modifier.width(3.dp))
-                                            Text("Mở bằng VLC", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("Mở VLC", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -389,9 +404,9 @@ fun UniversalLivePlayerDialog(
                         color = Color.Black.copy(alpha = 0.65f)
                     ) {
                         Text(
-                            text = if (playerMode == LivePlayerMode.DAHUA_NETSDK) "NetSDK • H.265/PlaySDK" else "RTSP • Live Stream",
+                            text = if (playerMode == LivePlayerMode.DAHUA_NETSDK) "NetSDK • PlaySDK" else "ExoPlayer • RTSP/H.265",
                             color = Color(0xFF10B981),
-                            fontSize = 8.5.sp,
+                            fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -404,8 +419,8 @@ fun UniversalLivePlayerDialog(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
 
                     // MODE SWITCHER (For Dahua devices: Choose between NetSDK vs RTSP)
@@ -418,7 +433,7 @@ fun UniversalLivePlayerDialog(
                                 selected = playerMode == LivePlayerMode.DAHUA_NETSDK,
                                 onClick = {
                                     playerMode = LivePlayerMode.DAHUA_NETSDK
-                                    videoViewRef?.stopPlayback()
+                                    exoPlayer.stop()
                                     retryTrigger++
                                 },
                                 label = { Text("Dahua NetSDK (Lõi SDK)", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) },
@@ -428,13 +443,13 @@ fun UniversalLivePlayerDialog(
                                 modifier = Modifier.weight(1f)
                             )
                             FilterChip(
-                                selected = playerMode == LivePlayerMode.RTSP_STREAM,
+                                selected = playerMode == LivePlayerMode.EXOPLAYER_RTSP,
                                 onClick = {
-                                    playerMode = LivePlayerMode.RTSP_STREAM
+                                    playerMode = LivePlayerMode.EXOPLAYER_RTSP
                                     dahuaPlayer.stopPlay()
                                     retryTrigger++
                                 },
-                                label = { Text("Luồng RTSP Chuẩn", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) },
+                                label = { Text("ExoPlayer RTSP (Google)", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) },
                                 leadingIcon = {
                                     Icon(Icons.Default.Stream, contentDescription = null, modifier = Modifier.size(13.dp))
                                 },
@@ -446,7 +461,7 @@ fun UniversalLivePlayerDialog(
                     // STREAM TYPE SELECTION CHIPS (Main Stream vs Sub Stream)
                     Text(
                         text = "Chọn luồng truyền hình ảnh:",
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -455,7 +470,7 @@ fun UniversalLivePlayerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         streams.forEachIndexed { idx, st ->
                             val isSelected = (selectedStreamIndex == idx)
@@ -466,22 +481,12 @@ fun UniversalLivePlayerDialog(
                                     retryTrigger++
                                     if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
                                         playDahuaNetSdk(selectedChannel, subStream = (idx != 0))
-                                    } else {
-                                        videoViewRef?.let { vv ->
-                                            try {
-                                                isConnecting = true
-                                                errorMessage = null
-                                                vv.stopPlayback()
-                                                vv.setVideoURI(Uri.parse(st.rtspUrl))
-                                                vv.start()
-                                            } catch (_: Exception) {}
-                                        }
                                     }
                                 },
                                 label = {
                                     Text(
                                         text = if (idx == 0) "Luồng chính (Full HD)" else if (idx == 1) "Luồng phụ (Mượt mà)" else st.title,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                     )
                                 },
@@ -489,7 +494,7 @@ fun UniversalLivePlayerDialog(
                                     Icon(
                                         imageVector = if (idx == 0) Icons.Default.HighQuality else Icons.Default.Speed,
                                         contentDescription = null,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(12.dp)
                                     )
                                 }
                             )
@@ -500,7 +505,7 @@ fun UniversalLivePlayerDialog(
                     if (totalChannels > 1) {
                         Text(
                             text = "Kênh đầu ghi (${selectedChannel + 1}/$totalChannels):",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -521,7 +526,7 @@ fun UniversalLivePlayerDialog(
                                             playDahuaNetSdk(ch, subStream = (selectedStreamIndex != 0))
                                         }
                                     },
-                                    label = { Text("CH ${ch + 1}", fontSize = 10.5.sp, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
+                                    label = { Text("CH ${ch + 1}", fontSize = 10.sp, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
                                 )
                             }
                         }
@@ -530,26 +535,26 @@ fun UniversalLivePlayerDialog(
                     // CREDENTIALS INPUT ROW
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                        shape = RoundedCornerShape(8.dp)
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)),
+                        shape = RoundedCornerShape(7.dp)
                     ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
+                        Column(modifier = Modifier.padding(7.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 OutlinedTextField(
                                     value = username,
                                     onValueChange = { username = it },
-                                    label = { Text("Tài khoản", fontSize = 10.sp) },
+                                    label = { Text("Tài khoản", fontSize = 9.5.sp) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
                                 OutlinedTextField(
                                     value = password,
                                     onValueChange = { password = it },
-                                    label = { Text("Mật khẩu", fontSize = 10.sp) },
+                                    label = { Text("Mật khẩu", fontSize = 9.5.sp) },
                                     singleLine = true,
                                     visualTransformation = if (!passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -569,22 +574,11 @@ fun UniversalLivePlayerDialog(
                                         retryTrigger++
                                         if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
                                             playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
-                                        } else {
-                                            currentStream?.rtspUrl?.let { url ->
-                                                videoViewRef?.let { vv ->
-                                                    try {
-                                                        isConnecting = true
-                                                        errorMessage = null
-                                                        vv.stopPlayback()
-                                                        vv.setVideoURI(Uri.parse(url))
-                                                        vv.start()
-                                                    } catch (_: Exception) {}
-                                                }
-                                            }
                                         }
                                     },
-                                    modifier = Modifier.height(44.dp),
-                                    shape = RoundedCornerShape(6.dp)
+                                    modifier = Modifier.height(42.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Tải lại", modifier = Modifier.size(15.dp))
                                 }
@@ -595,7 +589,7 @@ fun UniversalLivePlayerDialog(
                     // ACTION BUTTON TOOLBAR
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         // Button 1: Copy RTSP URL
                         OutlinedButton(
@@ -606,13 +600,13 @@ fun UniversalLivePlayerDialog(
                                     Toast.makeText(context, "Đã sao chép link RTSP", Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            modifier = Modifier.weight(1f).height(34.dp),
+                            modifier = Modifier.weight(1f).height(32.dp),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(12.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("Sao chép link", fontSize = 10.5.sp)
+                            Text("Sao chép link", fontSize = 10.sp)
                         }
 
                         // Button 2: Open External Player (VLC / MX Player)
@@ -627,13 +621,13 @@ fun UniversalLivePlayerDialog(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF97316)),
-                            modifier = Modifier.weight(1.1f).height(34.dp),
+                            modifier = Modifier.weight(1.1f).height(32.dp),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                         ) {
                             Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("Mở bằng VLC", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Mở bằng VLC", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
 
                         // Button 3: Playback (if Dahua and callback available)
@@ -644,13 +638,13 @@ fun UniversalLivePlayerDialog(
                                     onOpenPlayback(selectedChannel)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6366F1)),
-                                modifier = Modifier.weight(1f).height(34.dp),
+                                modifier = Modifier.weight(1f).height(32.dp),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
-                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(12.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text("Xem lại", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Xem lại", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -659,20 +653,20 @@ fun UniversalLivePlayerDialog(
                     currentStream?.let { st ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(5.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(6.dp),
+                                    .padding(5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = st.rtspUrl,
-                                    fontSize = 9.5.sp,
+                                    fontSize = 9.sp,
                                     fontFamily = FontFamily.Monospace,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
