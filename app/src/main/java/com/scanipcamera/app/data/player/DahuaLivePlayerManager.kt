@@ -33,6 +33,7 @@ class DahuaLivePlayerManager {
 
     val currentLoginHandle: Long get() = loginHandle
     val currentPlayPort: Int get() = playPort
+    val isLoggedIn: Boolean get() = loginHandle != 0L
 
     init {
         DahuaNetSdkManager.init()

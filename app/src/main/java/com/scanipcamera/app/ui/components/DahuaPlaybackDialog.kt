@@ -8,6 +8,7 @@ import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,10 +34,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.company.NetSDK.NET_TIME
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.player.DahuaPlaybackManager
+import com.scanipcamera.app.ui.theme.SuccessGreen
+import com.scanipcamera.app.ui.theme.WarningAmber
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -168,98 +172,85 @@ fun DahuaPlaybackDialog(
             )
             recordedDays = days
             isLoadingCalendar = false
-
-            // Auto-switch to latest recorded day if selected day has no recording
-            if (days.isNotEmpty() && !days.contains(selectedDay)) {
-                days.maxOrNull()?.let { latestDay ->
-                    selectedDay = latestDay
-                    currentSecOfDay = 0
-                    startPlaybackFromCurrentTime()
-                }
-            }
         }
     }
 
+    // Auto query calendar on month or channel change
     LaunchedEffect(selectedYear, selectedMonth, selectedChannel) {
         loadCalendarForMonth(selectedYear, selectedMonth)
     }
 
-    // Polling OSD time to update timeline slider
+    // Keep updating currentSecOfDay while playing
     LaunchedEffect(isPlaying, isPaused, isDraggingSlider) {
         while (isPlaying && !isPaused && !isDraggingSlider) {
             delay(1000)
-            val osd = playbackManager.getOsdTime()
-            if (osd != null && osd.dwYear > 2000) {
-                val sec = (osd.dwHour * 3600 + osd.dwMinute * 60 + osd.dwSecond).toInt()
-                currentSecOfDay = sec.coerceIn(0, 86399)
-            }
+            currentSecOfDay = (currentSecOfDay + 1).coerceAtMost(86399)
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
+    val colorScheme = MaterialTheme.colorScheme
+    val shapes = MaterialTheme.shapes
+
+    Dialog(
+        onDismissRequest = {
             playbackManager.logoutSync()
-        }
-    }
-
-    BackHandler {
-        playbackManager.logoutSync()
-        onDismiss()
-    }
-
-    // In-Activity Modal Overlay (Avoids MediaTek Dialog-SurfaceView crash)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.75f))
-            .zIndex(150f)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { /* Keep open when tapping backdrop scrim */ },
-        contentAlignment = Alignment.Center
+            onDismiss()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+                .fillMaxHeight(0.92f)
+                .clip(shapes.large),
+            shape = shapes.large,
+            color = colorScheme.surface,
+            tonalElevation = 4.dp,
+            border = BorderStroke(1.dp, colorScheme.outlineVariant)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                // Header
+            Column(modifier = Modifier.fillMaxSize()) {
+
+                // 1. TOP HEADER BAR
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colorScheme.surfaceContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            tint = Color(0xFF0284C7),
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            shape = shapes.extraSmall,
+                            color = colorScheme.tertiary
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = colorScheme.onTertiary,
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .size(14.dp)
+                            )
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Column {
                             Text(
                                 text = "Xem lại ghi hình: ${device.ipv4Address}",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp
+                                maxLines = 1
                             )
                             Text(
                                 text = "Ngày: %02d/%02d/%04d • Đang phát: %s".format(
                                     selectedDay, selectedMonth, selectedYear, formatTime(currentSecOfDay)
                                 ),
-                                fontSize = 10.5.sp,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -269,20 +260,22 @@ fun DahuaPlaybackDialog(
                             playbackManager.logoutSync()
                             onDismiss()
                         },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Đóng", modifier = Modifier.size(19.dp))
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Đóng",
+                            modifier = Modifier.size(18.dp),
+                            tint = colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
-                // Fixed Video Box (16:9 ratio, height 180.dp)
+                // 2. VIDEO DISPLAY CONTAINER (Fixed Video Box, Height 150dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(155.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(150.dp)
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
@@ -310,43 +303,54 @@ fun DahuaPlaybackDialog(
                     // Overlay when connecting or error
                     if (isConnecting) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text("Đang tải dữ liệu ghi hình...", color = Color.White, fontSize = 11.sp)
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Đang tải dữ liệu ghi hình...",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     } else if (errorMessage != null) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(12.dp)
+                            modifier = Modifier.padding(10.dp)
                         ) {
-                            Text(errorMessage ?: "", color = MaterialTheme.colorScheme.errorContainer, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = errorMessage ?: "",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
                             Button(
                                 onClick = { startPlaybackFromCurrentTime() },
+                                shape = shapes.small,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 modifier = Modifier.height(28.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Thử lại", fontSize = 10.5.sp)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Thử lại", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 }
 
-                // Scrollable Controls & Calendar below video
+                // 3. SCROLLABLE CONTROLS & CALENDAR
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Timeline Seekbar (Thu gọn, tinh tế)
+                    // Timeline Seekbar (Thu gọn, tinh tế theo chuẩn NiA)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .padding(vertical = 2.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -354,21 +358,21 @@ fun DahuaPlaybackDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(Icons.Default.Schedule, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = formatTime(currentSecOfDay),
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.primary
                                 )
                             }
                             Text(
                                 text = "23:59:59 (24h)",
-                                fontSize = 9.5.sp,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -384,9 +388,9 @@ fun DahuaPlaybackDialog(
                             },
                             valueRange = 0f..86399f,
                             colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                thumbColor = colorScheme.primary,
+                                activeTrackColor = colorScheme.primary,
+                                inactiveTrackColor = colorScheme.outlineVariant.copy(alpha = 0.5f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -397,7 +401,7 @@ fun DahuaPlaybackDialog(
                     // Playback Control Buttons (Pause/Play, Fast, Slow, Snapshot, Download)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Play / Pause
@@ -413,12 +417,13 @@ fun DahuaPlaybackDialog(
                                     startPlaybackFromCurrentTime()
                                 }
                             },
-                            modifier = Modifier.size(28.dp)
+                            shape = shapes.small,
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = if (isPaused || !isPlaying) Icons.Default.PlayArrow else Icons.Default.Pause,
                                 contentDescription = if (isPaused) "Phát" else "Tạm dừng",
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
@@ -431,10 +436,11 @@ fun DahuaPlaybackDialog(
                                     }
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(26.dp)
+                            shape = shapes.small,
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.height(28.dp)
                         ) {
-                            Text("1/2x", fontSize = 10.sp)
+                            Text("1/2x", style = MaterialTheme.typography.labelSmall)
                         }
 
                         // Normal 1x
@@ -448,10 +454,11 @@ fun DahuaPlaybackDialog(
                                     }
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(26.dp)
+                            shape = shapes.small,
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.height(28.dp)
                         ) {
-                            Text(currentSpeedText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(currentSpeedText, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
 
                         // Fast 2x/4x
@@ -463,8 +470,9 @@ fun DahuaPlaybackDialog(
                                     }
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(26.dp)
+                            shape = shapes.small,
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.height(28.dp)
                         ) {
                             Icon(Icons.Default.FastForward, contentDescription = "Tua nhanh", modifier = Modifier.size(13.dp))
                         }
@@ -485,9 +493,10 @@ fun DahuaPlaybackDialog(
                                     }
                                 }
                             },
-                            modifier = Modifier.size(28.dp)
+                            shape = shapes.small,
+                            modifier = Modifier.size(30.dp)
                         ) {
-                            Icon(Icons.Default.CameraAlt, contentDescription = "Chụp ảnh", modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.CameraAlt, contentDescription = "Chụp ảnh", modifier = Modifier.size(16.dp))
                         }
 
                         // Download Segment
@@ -509,7 +518,7 @@ fun DahuaPlaybackDialog(
                                     val startH = currentSecOfDay / 3600
                                     val startM = (currentSecOfDay % 3600) / 60
                                     val startS = currentSecOfDay % 60
-                                    val endSec = minOf(currentSecOfDay + 300, 86399) // 5 minutes segment
+                                    val endSec = minOf(currentSecOfDay + 300, 86399)
                                     val endH = endSec / 3600
                                     val endM = (endSec % 3600) / 60
                                     val endS = endSec % 60
@@ -528,7 +537,7 @@ fun DahuaPlaybackDialog(
                                             downloadStatusText = msg
                                             if (success) {
                                                 MediaScannerConnection.scanFile(context, arrayOf(recFile.absolutePath), null, null)
-                                                Toast.makeText(context, "Đã tải video về máy: ${recFile.name}", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, "Đã tải video: ${recFile.name}", Toast.LENGTH_LONG).show()
                                             } else {
                                                 Toast.makeText(context, msg ?: "Lỗi tải video", Toast.LENGTH_SHORT).show()
                                             }
@@ -536,10 +545,12 @@ fun DahuaPlaybackDialog(
                                     )
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 7.dp),
-                            modifier = Modifier.height(26.dp),
+                            shape = shapes.small,
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.height(28.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (isDownloading) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
+                                containerColor = if (isDownloading) colorScheme.errorContainer else colorScheme.primaryContainer,
+                                contentColor = if (isDownloading) colorScheme.onErrorContainer else colorScheme.onPrimaryContainer
                             )
                         ) {
                             Icon(
@@ -548,187 +559,205 @@ fun DahuaPlaybackDialog(
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text(if (isDownloading) "$downloadProgress%" else "Tải đoạn", fontSize = 10.sp)
-                        }
-                    }
-
-                    // Download progress bar
-                    if (isDownloading || downloadStatusText != null) {
-                        if (isDownloading) {
-                            LinearProgressIndicator(
-                                progress = { downloadProgress / 100f },
-                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                            Text(
+                                text = if (isDownloading) "$downloadProgress%" else "Tải 5p",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        downloadStatusText?.let {
-                            Text(text = it, fontSize = 9.5.sp, color = MaterialTheme.colorScheme.primary)
-                        }
                     }
 
-                    // Channels Selector (for NVR/DVR multi-channel)
+                    // Download Progress Indicator
+                    if (isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(shapes.extraSmall),
+                            color = colorScheme.primary
+                        )
+                    }
+
+                    // Channel selector if NVR
                     if (totalChannels > 1) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            for (ch in 0 until totalChannels) {
-                                val isSelected = (selectedChannel == ch)
+                            Text(
+                                text = "Kênh:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            (0 until totalChannels).forEach { ch ->
+                                val isChSelected = (selectedChannel == ch)
                                 FilterChip(
-                                    selected = isSelected,
+                                    selected = isChSelected,
                                     onClick = {
-                                        if (selectedChannel != ch) {
-                                            selectedChannel = ch
-                                            startPlaybackFromCurrentTime()
-                                        }
+                                        selectedChannel = ch
+                                        startPlaybackFromCurrentTime()
+                                        loadCalendarForMonth(selectedYear, selectedMonth)
                                     },
-                                    label = { Text("CH ${ch + 1}", fontSize = 10.sp) },
-                                    modifier = Modifier.height(26.dp)
+                                    shape = shapes.small,
+                                    label = { Text("CH ${ch + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
                                 )
                             }
                         }
                     }
 
-                    // 📅 Monthly Record Calendar Header Toggle
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .clickable { showCalendar = !showCalendar }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    // Calendar Section Card (NiA Topic / Section Style)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = colorScheme.surfaceContainer),
+                        border = BorderStroke(0.8.dp, colorScheme.outlineVariant)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.CalendarMonth,
-                                contentDescription = null,
-                                tint = Color(0xFF0284C7),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Lịch ghi hình tháng %02d/%04d".format(selectedMonth, selectedYear),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            if (recordedDays.isNotEmpty()) {
-                                Surface(
-                                    color = Color(0xFF059669),
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    Text(
-                                        text = "${recordedDays.size} ngày có video",
-                                        color = Color.White,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isLoadingCalendar) {
-                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            Icon(
-                                imageVector = if (showCalendar) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(visible = showCalendar) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            MonthRecordCalendar(
-                                year = selectedYear,
-                                month = selectedMonth,
-                                selectedDay = selectedDay,
-                                recordedDays = recordedDays,
-                                isLoading = isLoadingCalendar,
-                                onPreviousMonth = {
-                                    if (selectedMonth == 1) {
-                                        selectedMonth = 12
-                                        selectedYear -= 1
-                                    } else {
-                                        selectedMonth -= 1
-                                    }
-                                    loadCalendarForMonth(selectedYear, selectedMonth)
-                                },
-                                onNextMonth = {
-                                    if (selectedMonth == 12) {
-                                        selectedMonth = 1
-                                        selectedYear += 1
-                                    } else {
-                                        selectedMonth += 1
-                                    }
-                                    loadCalendarForMonth(selectedYear, selectedMonth)
-                                },
-                                onSelectDay = { day ->
-                                    selectedDay = day
-                                    // Start from beginning of that day
-                                    currentSecOfDay = 0
-                                    startPlaybackFromCurrentTime()
-                                }
-                            )
-
-                            // Visual Legend
+                        Column(modifier = Modifier.padding(6.dp)) {
+                            // Header Toggle
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clickable { showCalendar = !showCalendar }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 12.dp, height = 12.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(Color(0xFFE0F2FE))
-                                            .border(1.5.dp, Color(0xFF0284C7), RoundedCornerShape(3.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.CalendarMonth,
+                                        contentDescription = null,
+                                        tint = colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Tô đậm: Có video",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0369A1)
+                                        text = "Lịch ghi hình tháng %02d/%04d".format(selectedMonth, selectedYear),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    if (recordedDays.isNotEmpty()) {
+                                        Surface(
+                                            color = SuccessGreen,
+                                            shape = shapes.extraSmall
+                                        ) {
+                                            Text(
+                                                text = "${recordedDays.size} ngày có video",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 12.dp, height = 12.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(Color(0xFF0284C7))
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Đang chọn",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0284C7)
+                                    if (isLoadingCalendar) {
+                                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    }
+                                    Icon(
+                                        imageVector = if (showCalendar) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
+                            }
+
+                            AnimatedVisibility(visible = showCalendar) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    MonthRecordCalendar(
+                                        year = selectedYear,
+                                        month = selectedMonth,
+                                        selectedDay = selectedDay,
+                                        recordedDays = recordedDays,
+                                        isLoading = isLoadingCalendar,
+                                        onPreviousMonth = {
+                                            if (selectedMonth == 1) {
+                                                selectedMonth = 12
+                                                selectedYear -= 1
+                                            } else {
+                                                selectedMonth -= 1
+                                            }
+                                            loadCalendarForMonth(selectedYear, selectedMonth)
+                                        },
+                                        onNextMonth = {
+                                            if (selectedMonth == 12) {
+                                                selectedMonth = 1
+                                                selectedYear += 1
+                                            } else {
+                                                selectedMonth += 1
+                                            }
+                                            loadCalendarForMonth(selectedYear, selectedMonth)
+                                        },
+                                        onSelectDay = { day ->
+                                            selectedDay = day
+                                            currentSecOfDay = 0
+                                            startPlaybackFromCurrentTime()
+                                        }
+                                    )
+
+                                    // Visual Legend
+                                    Row(
                                         modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF16A34A))
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Chấm xanh: File ghi",
-                                        fontSize = 9.sp,
-                                        color = Color(0xFF16A34A)
-                                    )
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(11.dp)
+                                                    .clip(shapes.extraSmall)
+                                                    .background(colorScheme.primaryContainer)
+                                                    .border(1.dp, colorScheme.primary, shapes.extraSmall)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Có video",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colorScheme.primary
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(11.dp)
+                                                    .clip(shapes.extraSmall)
+                                                    .background(colorScheme.primary)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Đang chọn",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colorScheme.primary
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(SuccessGreen)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Chấm xanh: File ghi",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SuccessGreen
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -758,15 +787,17 @@ private fun MonthRecordCalendar(
         }
     }
     val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-    // 0 = Monday, ..., 6 = Sunday
     val firstDayOfWeek = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7
     val totalSlots = firstDayOfWeek + daysInMonth
     val totalRows = (totalSlots + 6) / 7
 
+    val colorScheme = MaterialTheme.colorScheme
+    val shapes = MaterialTheme.shapes
+
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+        shape = shapes.small,
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface)
     ) {
         Column(
             modifier = Modifier
@@ -781,31 +812,32 @@ private fun MonthRecordCalendar(
             ) {
                 IconButton(
                     onClick = onPreviousMonth,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(28.dp)
                 ) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "Tháng trước", modifier = Modifier.size(19.dp))
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Tháng trước", modifier = Modifier.size(18.dp))
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Tháng %02d / %04d".format(month, year),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
                     )
                     if (isLoading) {
                         Spacer(modifier = Modifier.width(6.dp))
-                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
                     } else if (recordedDays.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
-                            color = Color(0xFF059669),
-                            shape = RoundedCornerShape(3.dp)
+                            color = SuccessGreen,
+                            shape = shapes.extraSmall
                         ) {
                             Text(
                                 text = "${recordedDays.size} ngày có video",
-                                fontSize = 9.sp,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 8.5.sp,
                                 color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
@@ -814,13 +846,13 @@ private fun MonthRecordCalendar(
 
                 IconButton(
                     onClick = onNextMonth,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(28.dp)
                 ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "Tháng sau", modifier = Modifier.size(19.dp))
+                    Icon(Icons.Default.ChevronRight, contentDescription = "Tháng sau", modifier = Modifier.size(18.dp))
                 }
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             // Weekday Headers (T2 -> CN)
             Row(
@@ -830,18 +862,18 @@ private fun MonthRecordCalendar(
                 listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN").forEach { dayLabel ->
                     Text(
                         text = dayLabel,
-                        fontSize = 9.5.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            // Calendar Grid: Bold highlighting for recorded days
+            // Calendar Grid
             for (row in 0 until totalRows) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -858,26 +890,26 @@ private fun MonthRecordCalendar(
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 1.5.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(shapes.small)
                                     .background(
                                         when {
-                                            isSelected && hasRecord -> Color(0xFF0284C7)
-                                            isSelected && !hasRecord -> MaterialTheme.colorScheme.primary
-                                            hasRecord -> Color(0xFFE0F2FE) // Tô đậm: Nền xanh sáng rõ nét
+                                            isSelected && hasRecord -> colorScheme.primary
+                                            isSelected && !hasRecord -> colorScheme.primary.copy(alpha = 0.8f)
+                                            hasRecord -> colorScheme.primaryContainer.copy(alpha = 0.7f)
                                             else -> Color.Transparent
                                         }
                                     )
                                     .then(
                                         when {
                                             hasRecord && !isSelected -> Modifier.border(
-                                                width = 2.dp,
-                                                color = Color(0xFF0284C7), // Tô đậm: Viền xanh đậm nổi bật
-                                                shape = RoundedCornerShape(6.dp)
+                                                width = 1.5.dp,
+                                                color = colorScheme.primary,
+                                                shape = shapes.small
                                             )
                                             isSelected && hasRecord -> Modifier.border(
                                                 width = 1.5.dp,
-                                                color = Color(0xFFFDE047), // Viền vàng nổi bật khi đang chọn ngày có video
-                                                shape = RoundedCornerShape(6.dp)
+                                                color = WarningAmber,
+                                                shape = shapes.small
                                             )
                                             else -> Modifier
                                         }
@@ -889,28 +921,27 @@ private fun MonthRecordCalendar(
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
                                         text = "$dayNum",
-                                        fontSize = if (hasRecord) 12.5.sp else 11.sp,
-                                        fontWeight = if (hasRecord) FontWeight.Black else if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (hasRecord) FontWeight.ExtraBold else if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                         color = when {
-                                            isSelected -> Color.White
-                                            hasRecord -> Color(0xFF0369A1) // Chữ số đậm màu xanh sắc nét
-                                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                                            isSelected -> colorScheme.onPrimary
+                                            hasRecord -> colorScheme.onPrimaryContainer
+                                            else -> colorScheme.onSurface.copy(alpha = 0.35f)
                                         }
                                     )
                                     if (hasRecord) {
                                         Box(
                                             modifier = Modifier
-                                                .size(width = 12.dp, height = 3.5.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(if (isSelected) Color(0xFF86EFAC) else Color(0xFF16A34A))
+                                                .size(width = 10.dp, height = 3.dp)
+                                                .clip(shapes.extraSmall)
+                                                .background(if (isSelected) WarningAmber else SuccessGreen)
                                         )
                                     } else {
-                                        Spacer(modifier = Modifier.height(3.5.dp))
+                                        Spacer(modifier = Modifier.height(3.dp))
                                     }
                                 }
                             }
                         } else {
-                            // Blank cell
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
