@@ -11,6 +11,7 @@ enum class DeviceBrand(
     DAHUA("Dahua", DahuaOrange),
     EZVIZ("EZVIZ", EzvizBlue),
     IMOU("IMOU", ImouYellow),
+    TIANDY("Tiandy", Color(0xFF0D9488)),
     UNIVIEW("Uniview", UniviewBlue),
     KBVISION("KBVISION", KbvisionBlue),
     XIONGMAI("Xiongmai", XiongmaiGreen),
@@ -30,6 +31,7 @@ enum class DeviceBrand(
                     lower.contains("paja") || lower.contains("38:af:29") ||
                     Regex("(?:\\b|[_-])[4-9][d|h|l|k][0-9a-z]{5,}", RegexOption.IGNORE_CASE).containsMatchIn(value) -> IMOU
                 lower.contains("dahua") || lower.contains("dh-") || lower.contains("dhi-") || lower.contains("ipc-hfw") || lower.contains("ipc-hdw") || lower.contains("ipc-hdbw") -> DAHUA
+                lower.contains("tiandy") || lower.contains("tc-c") || lower.contains("tc-r") || lower.contains("tc-n") -> TIANDY
                 lower.contains("uniview") || lower.contains("unv") || lower.contains("ipc3") || lower.contains("nvr3") -> UNIVIEW
                 lower.contains("xiongmai") || lower.contains("xmeye") || lower.contains("xm_") || lower.contains("netsurveillance") -> XIONGMAI
                 lower.contains("onvif") -> ONVIF
@@ -52,6 +54,7 @@ enum class DeviceBrand(
                 "24:18:C6", "38:1C:1A", "48:EA:63", "54:27:58", "60:21:C0", "74:03:BD",
                 "80:61:5F", "84:9A:40", "94:E1:AC", "A0:41:5E", "AC:64:17", "C8:02:8F",
                 "D4:6E:5C", "E4:1F:13", "EC:69:FE", "F8:4D:FC" -> HIKVISION
+                "00:0B:46", "68:4C:64", "70:B1:4E", "BC:B2:7D", "E8:86:1B" -> TIANDY
                 "00:0F:7C", "2C:6B:7D" -> UNIVIEW
                 else -> UNKNOWN
             }

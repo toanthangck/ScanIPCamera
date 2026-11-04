@@ -48,6 +48,24 @@ object RtspHelper {
                 )
             )
 
+            DeviceBrand.TIANDY -> listOf(
+                RtspStreamInfo(
+                    title = "Tiandy (Thiên Địa) - Luồng chính (Main Stream)",
+                    description = "Độ phân giải Full HD/2K (Channel 1, Stream 1)",
+                    rtspUrl = "rtsp://$auth$ip:$port/video1"
+                ),
+                RtspStreamInfo(
+                    title = "Tiandy (Thiên Địa) - Luồng phụ (Sub Stream)",
+                    description = "Băng thông nhẹ, mượt mà trên di động (Channel 1, Stream 2)",
+                    rtspUrl = "rtsp://$auth$ip:$port/video2"
+                ),
+                RtspStreamInfo(
+                    title = "Tiandy (Thiên Địa) - Luồng ONVIF Live",
+                    description = "Chuẩn live stream ONVIF của Tiandy",
+                    rtspUrl = "rtsp://$auth$ip:$port/live/ch0"
+                )
+            )
+
             DeviceBrand.UNIVIEW -> listOf(
                 RtspStreamInfo(
                     title = "Uniview (UNV) - Luồng chính",
