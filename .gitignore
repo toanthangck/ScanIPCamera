@@ -12,3 +12,5 @@ build/
 **/build/
 .cxx
 local.properties
+
+.superpowers/
