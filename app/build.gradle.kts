@@ -73,5 +73,10 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
 
+    // EZVIZ & Hikvision OpenSDK
+    implementation("io.github.ezviz-open:ezviz-sdk:5.7")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.10.1")
+
     debugImplementation(libs.androidx.ui.tooling)
 }
