@@ -52,6 +52,9 @@ class SubnetIpScanner {
         private val UNIVIEW_OUIS = setOf(
             "00:0F:7C", "2C:6B:7D"
         )
+        private val TIANDY_OUIS = setOf(
+            "00:0B:46", "68:4C:64", "70:B1:4E", "BC:B2:7D", "E8:86:1B"
+        )
 
         fun getArpTable(): Map<String, String> {
             val map = mutableMapOf<String, String>()
@@ -98,6 +101,13 @@ class SubnetIpScanner {
             (1..totalHosts).map { host ->
                 val targetIp = "$prefix.$host"
                 launch {
+                    // NEVER scan or add the phone's own IP address
+                    if (targetIp == localIp) {
+                        val curr = scannedCounter.incrementAndGet()
+                        onProgress(curr, totalHosts)
+                        return@launch
+                    }
+
                     semaphore.withPermit {
                         try {
                             val inArp = arpMap.containsKey(targetIp)
@@ -203,6 +213,7 @@ class SubnetIpScanner {
                 HIKVISION_OUIS.contains(oui) -> return Triple(DeviceBrand.HIKVISION, "Hikvision Device", "")
                 EZVIZ_OUIS.contains(oui) -> return Triple(DeviceBrand.EZVIZ, "EZVIZ Device", "")
                 UNIVIEW_OUIS.contains(oui) -> return Triple(DeviceBrand.UNIVIEW, "Uniview Device", "")
+                TIANDY_OUIS.contains(oui) -> return Triple(DeviceBrand.TIANDY, "Tiandy Device", "")
             }
         }
 
@@ -316,6 +327,8 @@ class SubnetIpScanner {
                     Triple(DeviceBrand.KBVISION, if (title.isNotBlank()) title else "KBVISION Device", "")
                 banner.contains("uniview") || banner.contains("unv") ->
                     Triple(DeviceBrand.UNIVIEW, if (title.isNotBlank()) title else "Uniview Device", "")
+                banner.contains("tiandy") ->
+                    Triple(DeviceBrand.TIANDY, if (title.isNotBlank()) title else "Tiandy Device", "")
                 banner.contains("xiongmai") || banner.contains("netsurveillance") || banner.contains("uc-httpd") ->
                     Triple(DeviceBrand.XIONGMAI, if (title.isNotBlank()) title else "Xiongmai Device", "")
                 else -> null

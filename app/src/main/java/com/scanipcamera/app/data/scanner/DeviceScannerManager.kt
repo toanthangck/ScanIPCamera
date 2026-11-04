@@ -48,6 +48,19 @@ class DeviceScannerManager(private val context: Context) {
     }
 
     private fun addOrUpdateDevice(device: CameraDevice, scope: CoroutineScope? = null) {
+        // CRITICAL FILTER: Never add the phone's own IP address or loopback address to the CCTV camera list
+        val currentPhoneIp = _wifiInfo.value.ipAddress.trim()
+        val localIp = networkUtils.getLocalIpAddress()?.trim() ?: ""
+        if (device.ipv4Address.isBlank() ||
+            device.ipv4Address == "127.0.0.1" ||
+            device.ipv4Address == "0.0.0.0" ||
+            (currentPhoneIp.isNotBlank() && device.ipv4Address == currentPhoneIp) ||
+            (localIp.isNotBlank() && device.ipv4Address == localIp)
+        ) {
+            Log.d(TAG, "Excluding phone's own host IP from camera list: ${device.ipv4Address}")
+            return
+        }
+
         // STRICT CCTV FILTER: Completely exclude any non-camera / non-recorder device
         if (device.category == DeviceCategory.OTHER) {
             Log.d(TAG, "Excluding non-CCTV device: ${device.ipv4Address} (${device.model})")

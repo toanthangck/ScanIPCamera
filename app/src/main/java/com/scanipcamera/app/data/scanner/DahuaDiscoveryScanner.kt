@@ -229,6 +229,16 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val jsonStr = response.substring(jsonStartIndex)
             val root = JSONObject(jsonStr)
 
+            // CRITICAL FIX: Ignore outgoing search queries reflected back (broadcast loopback / echo)
+            val method = root.optString("method")
+            if (method.equals("client.search", ignoreCase = true) ||
+                method.equals("DHDiscover.search", ignoreCase = true) ||
+                method.startsWith("client.search") ||
+                method.startsWith("DHDiscover.search")
+            ) {
+                return null
+            }
+
             // Recursive extraction guarantees fields are found in any firmware format
             val hostIp = findValueInJson(root, "HostIP", "IPAddress", "ip", "HostIp").ifBlank { fallbackIp }
             if (hostIp.isBlank()) return null
@@ -239,6 +249,12 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val serialNo = findValueInJson(root, "SerialNo", "serialNo", "SN", "sn", "serialNumber", "deviceSN")
             val machineName = findValueInJson(root, "DeviceType", "deviceType", "MachineName", "machineName", "model", "Model")
                 .ifBlank { "Dahua Device" }
+
+            // CRITICAL FIX: Must have real hardware identity (MAC address or Serial number)
+            // Empty queries reflected back do NOT have real MAC or Serial
+            if (mac.isBlank() && serialNo.isBlank()) {
+                return null
+            }
 
             val gateway = findValueInJson(root, "GateWay", "Gateway", "gateway")
             val subnetMask = findValueInJson(root, "SubnetMask", "subnetMask").ifBlank { "255.255.255.0" }
