@@ -171,7 +171,7 @@ fun UniversalLivePlayerDialog(
                 videoViewRef?.stopPlayback()
             } catch (_: Exception) {}
             try {
-                dahuaPlayer.release()
+                dahuaPlayer.logout()
             } catch (_: Exception) {}
         }
     }
@@ -257,7 +257,7 @@ fun UniversalLivePlayerDialog(
                                     dahuaSurfaceViewRef = this
                                     holder.addCallback(object : android.view.SurfaceHolder.Callback {
                                         override fun surfaceCreated(h: android.view.SurfaceHolder) {
-                                            playDahuaNetSdk(selectedChannel, isSubStream = (selectedStreamIndex != 0))
+                                            playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
                                         }
                                         override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, h1: Int) {}
                                         override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
@@ -337,7 +337,7 @@ fun UniversalLivePlayerDialog(
                                         onClick = {
                                             retryTrigger++
                                             if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                                playDahuaNetSdk(selectedChannel, isSubStream = (selectedStreamIndex != 0))
+                                                playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
                                             } else {
                                                 currentStream?.rtspUrl?.let { playRtspStream(it) }
                                             }
@@ -463,7 +463,7 @@ fun UniversalLivePlayerDialog(
                                     selectedStreamIndex = idx
                                     retryTrigger++
                                     if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                        playDahuaNetSdk(selectedChannel, isSubStream = (idx != 0))
+                                        playDahuaNetSdk(selectedChannel, subStream = (idx != 0))
                                     } else {
                                         playRtspStream(st.rtspUrl)
                                     }
@@ -508,7 +508,7 @@ fun UniversalLivePlayerDialog(
                                         selectedChannel = ch
                                         retryTrigger++
                                         if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                            playDahuaNetSdk(ch, isSubStream = (selectedStreamIndex != 0))
+                                            playDahuaNetSdk(ch, subStream = (selectedStreamIndex != 0))
                                         }
                                     },
                                     label = { Text("CH ${ch + 1}", fontSize = 11.sp, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
@@ -558,7 +558,7 @@ fun UniversalLivePlayerDialog(
                                     onClick = {
                                         retryTrigger++
                                         if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                            playDahuaNetSdk(selectedChannel, isSubStream = (selectedStreamIndex != 0))
+                                            playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
                                         } else {
                                             currentStream?.rtspUrl?.let { playRtspStream(it) }
                                         }
