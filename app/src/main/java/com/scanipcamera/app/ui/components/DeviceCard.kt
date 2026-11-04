@@ -39,9 +39,9 @@ import com.scanipcamera.app.ui.theme.SuccessGreen
 import com.scanipcamera.app.ui.theme.WarningAmber
 
 /**
- * Thẻ hiển thị thiết bị chuẩn Material 3 theo phong cách thiết kế Now in Android (NiA).
- * Phân cấp thông tin rõ ràng: Đầu ghi (NVR/DVR) nổi bật với sắc thái Tertiary,
- * Camera IP hiển thị thanh thoát, không chồng hình, tương tác mở rộng mượt mà.
+ * Thẻ hiển thị thiết bị siêu tinh gọn theo chuẩn Now in Android (NiA) Material 3.
+ * Tối ưu hóa khoảng cách hiển thị từ trên xuống dưới, bố trí các cổng kết nối (Web, SDK, RTSP)
+ * và địa chỉ MAC/Serial liền kề với các nút thao tác mà không chiếm diện tích thừa.
  */
 @Composable
 fun DeviceCard(
@@ -87,20 +87,19 @@ fun DeviceCard(
     val colorScheme = MaterialTheme.colorScheme
     val shapes = MaterialTheme.shapes
 
-    // Card Colors & Border theo triết lý M3 / Now in Android
     val containerColor = when {
         isIpConflict -> colorScheme.errorContainer.copy(alpha = 0.25f)
-        isRecorder -> colorScheme.tertiaryContainer.copy(alpha = 0.18f)
-        isExpanded -> colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        isRecorder -> colorScheme.tertiaryContainer.copy(alpha = 0.16f)
+        isExpanded -> colorScheme.surfaceVariant.copy(alpha = 0.40f)
         else -> colorScheme.surface
     }
 
     val borderColor = when {
         isIpConflict -> colorScheme.error
-        !isSameSubnet -> WarningAmber.copy(alpha = 0.8f)
-        isRecorder -> colorScheme.tertiary.copy(alpha = 0.6f)
-        isExpanded -> colorScheme.primary.copy(alpha = 0.5f)
-        else -> colorScheme.outlineVariant.copy(alpha = 0.6f)
+        !isSameSubnet -> WarningAmber.copy(alpha = 0.75f)
+        isRecorder -> colorScheme.tertiary.copy(alpha = 0.55f)
+        isExpanded -> colorScheme.primary.copy(alpha = 0.45f)
+        else -> colorScheme.outlineVariant.copy(alpha = 0.55f)
     }
 
     Card(
@@ -109,14 +108,14 @@ fun DeviceCard(
             .clickable { isExpanded = !isExpanded },
         shape = shapes.medium,
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isRecorder) 1.5.dp else 0.5.dp),
-        border = BorderStroke(width = if (isRecorder || isIpConflict) 1.2.dp else 0.8.dp, color = borderColor)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isRecorder) 1.dp else 0.dp),
+        border = BorderStroke(width = if (isRecorder || isIpConflict) 1.dp else 0.7.dp, color = borderColor)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             // ================= HÀNG HEADER CHÍNH (GỌN GÀNG, PHÂN CẤP RÕ RÀNG) =================
             Row(
@@ -131,11 +130,11 @@ fun DeviceCard(
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                         color = if (isRecorder) colorScheme.tertiary else colorScheme.primary,
-                        modifier = Modifier.padding(end = 6.dp)
+                        modifier = Modifier.padding(end = 5.dp)
                     )
                 }
 
-                // 2. Huy hiệu Hãng (NiA Topic Tag Style)
+                // 2. Huy hiệu Hãng (NiA Topic Tag)
                 Surface(
                     shape = shapes.extraSmall,
                     color = device.brand.badgeColor
@@ -144,9 +143,9 @@ fun DeviceCard(
                         text = device.brand.displayName.uppercase(),
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 8.5.sp,
+                        fontSize = 8.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                     )
                 }
 
@@ -154,27 +153,26 @@ fun DeviceCard(
 
                 // 3. Phân biệt NVR vs Camera thông thường
                 if (isRecorder) {
-                    // Badge NVR/DVR
                     Surface(
                         shape = shapes.extraSmall,
                         color = colorScheme.tertiary
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Dvr,
                                 contentDescription = null,
                                 tint = colorScheme.onTertiary,
-                                modifier = Modifier.size(11.dp)
+                                modifier = Modifier.size(10.dp)
                             )
                             Spacer(modifier = Modifier.width(2.dp))
                             Text(
                                 text = if (device.category == DeviceCategory.DVR) "DVR" else "NVR",
                                 color = colorScheme.onTertiary,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontSize = 8.5.sp,
+                                fontSize = 8.sp,
                                 fontWeight = FontWeight.Black
                             )
                         }
@@ -182,7 +180,6 @@ fun DeviceCard(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // TÔ ĐẬM MÃ ĐẦU GHI (NỔI BẬT HOÀN TOÀN)
                     Text(
                         text = device.model.ifEmpty { "Đầu ghi ${device.brand.displayName}" },
                         style = MaterialTheme.typography.titleSmall,
@@ -193,7 +190,6 @@ fun DeviceCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 } else {
-                    // Camera IP icon & model
                     Icon(
                         imageVector = Icons.Default.Videocam,
                         contentDescription = null,
@@ -225,9 +221,9 @@ fun DeviceCard(
                             text = "${device.channelCount} CH",
                             color = colorScheme.onTertiaryContainer,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.5.sp,
+                            fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                            modifier = Modifier.padding(horizontal = 3.5.dp, vertical = 1.dp)
                         )
                     }
                 }
@@ -243,7 +239,7 @@ fun DeviceCard(
                             text = "Khác lớp ⚠️",
                             color = WarningAmber,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.sp,
+                            fontSize = 7.5.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
                         )
@@ -261,7 +257,7 @@ fun DeviceCard(
                             text = "TRÙNG IP!",
                             color = colorScheme.onError,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.sp,
+                            fontSize = 7.5.sp,
                             fontWeight = FontWeight.Black,
                             modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
                         )
@@ -280,7 +276,7 @@ fun DeviceCard(
                             text = "ACTIVE",
                             color = colorScheme.onError,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.sp,
+                            fontSize = 7.5.sp,
                             fontWeight = FontWeight.Black,
                             modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
                         )
@@ -292,34 +288,34 @@ fun DeviceCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(shapes.small)
-                        .background(if (isExpanded) colorScheme.primaryContainer.copy(alpha = 0.6f) else Color.Transparent)
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .background(if (isExpanded) colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent)
+                        .padding(horizontal = 4.dp, vertical = 1.5.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.5.dp)
                             .clip(CircleShape)
                             .background(if (isSameSubnet) SuccessGreen else WarningAmber)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
                         text = device.ipv4Address,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         color = if (isExpanded) colorScheme.primary else colorScheme.onSurface
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
+                    Spacer(modifier = Modifier.width(1.dp))
                     Icon(
                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                         contentDescription = "Mở rộng",
                         tint = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
 
-            // ================= KHU VỰC CHI TIẾT MỞ RỘNG (TÁCH BIỆT RÕ RÀNG, CHUẨN NIA) =================
+            // ================= KHU VỰC CHI TIẾT MỞ RỘNG (GỌN GÀNG, LIỀN KỀ, TIẾT KIỆM KHÔNG GIAN) =================
             AnimatedVisibility(
                 visible = isExpanded,
                 enter = expandVertically() + fadeIn(),
@@ -328,130 +324,120 @@ fun DeviceCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(top = 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     HorizontalDivider(
-                        color = colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        thickness = 0.8.dp
+                        color = colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        thickness = 0.6.dp
                     )
 
-                    // TẦNG 1: HÀNG CÁC CỔNG DỊCH VỤ (WEB, RTSP, SDK) - RỘNG RÃI, THOÁNG ĐÃNG
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // Web Port Chip
-                        Surface(
-                            onClick = {
-                                val url = "http://${device.ipv4Address}:$activeHttpPort"
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }.onFailure {
-                                    Toast.makeText(context, "Không mở được trình duyệt", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            shape = shapes.small,
-                            color = colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                            border = BorderStroke(0.8.dp, colorScheme.secondary.copy(alpha = 0.35f))
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Language,
-                                    contentDescription = null,
-                                    tint = colorScheme.secondary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Web: $activeHttpPort",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colorScheme.onSecondaryContainer
-                                )
-                            }
-                        }
-
-                        // RTSP Port Chip
-                        val rtspVal = if (device.rtspPort > 0) device.rtspPort else 554
-                        Surface(
-                            onClick = onLiveViewClick,
-                            shape = shapes.small,
-                            color = colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                            border = BorderStroke(0.8.dp, colorScheme.tertiary.copy(alpha = 0.35f))
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Stream,
-                                    contentDescription = null,
-                                    tint = colorScheme.tertiary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "RTSP: $rtspVal",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colorScheme.onTertiaryContainer
-                                )
-                            }
-                        }
-
-                        // SDK Port Chip (RỘNG RÃI, ĐỘC LẬP - HOÀN TOÀN KHÔNG BỊ CHỒNG HÌNH)
-                        val sdkVal = if (device.sdkPort > 0) device.sdkPort else (if (device.brand == DeviceBrand.HIKVISION) 8000 else 37777)
-                        if (sdkVal > 0) {
-                            Surface(
-                                onClick = onDiagnosticClick,
-                                shape = shapes.small,
-                                color = colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                border = BorderStroke(0.8.dp, colorScheme.primary.copy(alpha = 0.35f))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DeveloperBoard,
-                                        contentDescription = null,
-                                        tint = colorScheme.primary,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "SDK: $sdkVal",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // TẦNG 2: THÔNG TIN PHẦN CỨNG (MAC, SERIAL NUMBER)
+                    // DÒNG 1: CỔNG DỊCH VỤ (TRÁI) VÀ ĐỊA CHỈ MAC / S/N (PHẢI)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // MAC Address
+                        // Bên trái: Các cổng dịch vụ
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            // Web Port
+                            Surface(
+                                onClick = {
+                                    val url = "http://${device.ipv4Address}:$activeHttpPort"
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }.onFailure {
+                                        Toast.makeText(context, "Không mở được trình duyệt", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = shapes.extraSmall,
+                                color = colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                border = BorderStroke(0.6.dp, colorScheme.secondary.copy(alpha = 0.3f))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Language,
+                                        contentDescription = null,
+                                        tint = colorScheme.secondary,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "Web:$activeHttpPort",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        color = colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+
+                            // SDK Port
+                            val sdkVal = if (device.sdkPort > 0) device.sdkPort else (if (device.brand == DeviceBrand.HIKVISION) 8000 else 37777)
+                            if (sdkVal > 0) {
+                                Surface(
+                                    onClick = onDiagnosticClick,
+                                    shape = shapes.extraSmall,
+                                    color = colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                    border = BorderStroke(0.6.dp, colorScheme.primary.copy(alpha = 0.3f))
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeveloperBoard,
+                                            contentDescription = null,
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "SDK:$sdkVal",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp,
+                                            color = colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+
+                            // RTSP Port
+                            val rtspVal = if (device.rtspPort > 0) device.rtspPort else 554
+                            Surface(
+                                shape = shapes.extraSmall,
+                                color = colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.6.dp, colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = "RTSP:$rtspVal",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 8.5.sp,
+                                    color = colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        // Bên phải: MAC & Serial (Click để copy)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.clickable {
-                                if (device.macAddress.isNotBlank()) {
+                                val textToCopy = device.macAddress.ifEmpty { device.serialNumber }
+                                if (textToCopy.isNotBlank()) {
                                     val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("MAC", device.macAddress))
-                                    Toast.makeText(context, "Đã sao chép MAC: ${device.macAddress}", Toast.LENGTH_SHORT).show()
+                                    cb.setPrimaryClip(ClipData.newPlainText("Device ID", textToCopy))
+                                    Toast.makeText(context, "Đã sao chép: $textToCopy", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         ) {
@@ -459,85 +445,68 @@ fun DeviceCard(
                                 imageVector = Icons.Default.Fingerprint,
                                 contentDescription = null,
                                 tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(12.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "MAC: ${device.macAddress.ifEmpty { "Chưa có MAC" }}",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = if (device.macAddress.isNotBlank()) "MAC: ${device.macAddress}" else "S/N: ${device.serialNumber}",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
-                                color = colorScheme.onSurfaceVariant
+                                fontSize = 9.sp,
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        }
-
-                        // Serial Number
-                        if (device.serialNumber.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("Serial", device.serialNumber))
-                                    Toast.makeText(context, "Đã sao chép S/N: ${device.serialNumber}", Toast.LENGTH_SHORT).show()
-                                }
-                            ) {
-                                Text(
-                                    text = "S/N: ${device.serialNumber}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = colorScheme.secondary,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
                     }
 
-                    // TẦNG 3: NÚT THAO TÁC THEO CHUẨN NOW IN ANDROID (NIA BUTTONS)
+                    // DÒNG 2: THANH NÚT THAO TÁC RỘNG RÃI, THẤP GỌN (HEIGHT 28DP)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(top = 1.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Nút 1: Xem trực tiếp (Primary Button NiA)
+                        // Nút 1: Xem trực tiếp (Primary M3 Button)
                         Button(
                             onClick = onLiveViewClick,
                             shape = shapes.small,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1.3f)
-                                .height(32.dp)
+                                .height(28.dp)
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Xem trực tiếp",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
                             )
                         }
 
-                        // Nút 2: Đổi IP (FilledTonalButton NiA)
+                        // Nút 2: Đổi IP (FilledTonalButton M3)
                         FilledTonalButton(
                             onClick = onConfigureClick,
                             shape = shapes.small,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(32.dp)
+                                .height(28.dp)
                         ) {
-                            Icon(Icons.Default.SettingsEthernet, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.SettingsEthernet, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(modifier = Modifier.width(2.dp))
                             Text(
                                 text = if (!isSameSubnet) "Đổi cùng lớp" else "Đổi IP",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
                             )
                         }
 
-                        // Nút 3: Xem lại (Dành cho Đầu ghi hoặc Dahua/KBVision/Imou)
+                        // Nút 3: Xem lại (Dành cho Đầu ghi hoặc Dahua)
                         if (onPlaybackClick != null && (device.brand == DeviceBrand.DAHUA || isRecorder)) {
                             FilledTonalButton(
                                 onClick = onPlaybackClick,
@@ -546,31 +515,32 @@ fun DeviceCard(
                                     contentColor = colorScheme.onTertiaryContainer
                                 ),
                                 shape = shapes.small,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(32.dp)
+                                    .height(28.dp)
                             ) {
-                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(
                                     text = "Xem lại",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
                                 )
                             }
                         }
 
-                        // Nút 4: Menu Thao tác khác (IconButton NiA)
+                        // Nút 4: Menu Thao tác khác (IconButton)
                         Box {
                             IconButton(
                                 onClick = { showMenu = true },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = "Thao tác khác",
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(17.dp),
                                     tint = colorScheme.onSurfaceVariant
                                 )
                             }
