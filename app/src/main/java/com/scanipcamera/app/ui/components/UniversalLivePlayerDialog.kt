@@ -3,9 +3,10 @@ package com.scanipcamera.app.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Toast
-import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -33,13 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.rtsp.RtspMediaSource
-import androidx.media3.ui.PlayerView
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.RtspHelper
@@ -48,12 +42,11 @@ import com.scanipcamera.app.data.player.DahuaLivePlayerManager
 import com.scanipcamera.app.ui.theme.SuccessGreen
 import kotlinx.coroutines.launch
 
-enum class LivePlayerMode {
-    DAHUA_NETSDK,
-    EXOPLAYER_RTSP
-}
-
-@OptIn(UnstableApi::class)
+/**
+ * Trình phát trực tiếp mặc định sử dụng thư viện SDK lõi (NetSDK / PlaySDK).
+ * Đã loại bỏ hoàn toàn ExoPlayer / RTSP stream engine nội bộ để tối ưu hóa hiệu năng,
+ * giảm dung lượng APK tối đa và khai thác trực tiếp luồng giải mã phần cứng từ SDK lõi.
+ */
 @Composable
 fun UniversalLivePlayerDialog(
     device: CameraDevice,
@@ -76,20 +69,16 @@ fun UniversalLivePlayerDialog(
         device.sdkPort == 37777
     }
 
-    // Mặc định Dahua NetSDK cho thiết bị Dahua, ExoPlayer RTSP cho camera khác
-    var playerMode by remember {
-        mutableStateOf(if (isDahuaHardware) LivePlayerMode.DAHUA_NETSDK else LivePlayerMode.EXOPLAYER_RTSP)
-    }
-
     var selectedChannel by remember { mutableIntStateOf(0) }
     var totalChannels by remember { mutableIntStateOf(if (device.channelCount > 0) device.channelCount else 1) }
+
+    // 0: Luồng phụ (Mượt mà), 1: Luồng chính (Full HD) - Mặc định luồng phụ để tốc độ mở tức thì
+    var isSubStream by remember { mutableStateOf(true) }
 
     val streams = remember(device, username, password, selectedChannel) {
         RtspHelper.generateStreams(device, username, password, channel = selectedChannel + 1)
     }
-
-    var selectedStreamIndex by remember { mutableIntStateOf(if (streams.size > 1) 1 else 0) }
-    val currentStream: RtspStreamInfo? = streams.getOrNull(selectedStreamIndex) ?: streams.firstOrNull()
+    val currentStream: RtspStreamInfo? = streams.firstOrNull()
 
     var isPlaying by remember { mutableStateOf(false) }
     var isConnecting by remember { mutableStateOf(true) }
@@ -97,55 +86,10 @@ fun UniversalLivePlayerDialog(
     var retryTrigger by remember { mutableIntStateOf(0) }
 
     val dahuaPlayer = remember { DahuaLivePlayerManager() }
-    var dahuaSurfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+    var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
 
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
-    }
-
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    Player.STATE_BUFFERING -> {
-                        isConnecting = true
-                        errorMessage = null
-                    }
-                    Player.STATE_READY -> {
-                        isConnecting = false
-                        isPlaying = true
-                        errorMessage = null
-                    }
-                    Player.STATE_ENDED -> {
-                        isPlaying = false
-                        isConnecting = false
-                    }
-                    Player.STATE_IDLE -> {}
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isConnecting = false
-                isPlaying = false
-                errorMessage = "Không thể phát luồng RTSP (${error.errorCodeName}). Vui lòng kiểm tra tài khoản/mật khẩu hoặc thử luồng phụ."
-            }
-        }
-        exoPlayer.addListener(listener)
-
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.stop()
-            exoPlayer.release()
-            try {
-                dahuaPlayer.logout()
-            } catch (_: Exception) {}
-        }
-    }
-
-    fun playDahuaNetSdk(channel: Int, subStream: Boolean) {
-        val sv = dahuaSurfaceViewRef ?: return
+    fun playSdkStream(channel: Int, subStream: Boolean) {
+        val sv = surfaceViewRef ?: return
         isConnecting = true
         errorMessage = null
 
@@ -160,7 +104,7 @@ fun UniversalLivePlayerDialog(
                 } else {
                     isConnecting = false
                     isPlaying = false
-                    errorMessage = loginRes.exceptionOrNull()?.message ?: "Đăng nhập NetSDK thất bại"
+                    errorMessage = loginRes.exceptionOrNull()?.message ?: "Đăng nhập SDK lõi thất bại"
                     false
                 }
             } else true
@@ -170,46 +114,16 @@ fun UniversalLivePlayerDialog(
                 isConnecting = false
                 isPlaying = started
                 if (!started) {
-                    errorMessage = "Không thể mở luồng phát NetSDK (CH ${channel + 1}). Thử đổi sang chế độ RTSP."
+                    errorMessage = "Không thể phát kênh ${channel + 1} qua SDK lõi. Vui lòng kiểm tra mật khẩu hoặc thử luồng phụ."
                 }
             }
         }
     }
 
-    // Kích hoạt phát video khi thay đổi stream, channel hoặc retry
-    LaunchedEffect(playerMode, selectedChannel, selectedStreamIndex, retryTrigger) {
-        if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-            exoPlayer.stop()
-            dahuaSurfaceViewRef?.let {
-                playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
-            }
-        } else {
-            dahuaPlayer.stopPlay()
-            val stream = currentStream
-            if (stream == null) {
-                errorMessage = "Không có đường dẫn RTSP phù hợp"
-                isConnecting = false
-            } else {
-                isConnecting = true
-                errorMessage = null
-                try {
-                    val mediaItem = MediaItem.fromUri(stream.rtspUrl)
-                    val mediaSource = RtspMediaSource.Factory()
-                        .setForceUseRtpTcp(true)
-                        .setTimeoutMs(8000)
-                        .createMediaSource(mediaItem)
-
-                    exoPlayer.stop()
-                    exoPlayer.clearMediaItems()
-                    exoPlayer.setMediaSource(mediaSource)
-                    exoPlayer.prepare()
-                    exoPlayer.play()
-                } catch (e: Exception) {
-                    isConnecting = false
-                    isPlaying = false
-                    errorMessage = "Lỗi khởi tạo ExoPlayer: ${e.message}"
-                }
-            }
+    // Tự động kích hoạt phát khi thay đổi kênh, luồng hoặc nhấn thử lại
+    LaunchedEffect(selectedChannel, isSubStream, retryTrigger) {
+        surfaceViewRef?.let {
+            playSdkStream(selectedChannel, isSubStream)
         }
     }
 
@@ -217,7 +131,13 @@ fun UniversalLivePlayerDialog(
     val shapes = MaterialTheme.shapes
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            try {
+                dahuaPlayer.stopPlay()
+                dahuaPlayer.logout()
+            } catch (_: Exception) {}
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -268,7 +188,7 @@ fun UniversalLivePlayerDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${device.ipv4Address} • RTSP:${device.rtspPort.takeIf { it > 0 } ?: 554}",
+                                text = "${device.ipv4Address} • SDK Port: ${if (device.sdkPort > 0) device.sdkPort else 37777}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = colorScheme.onSurfaceVariant
@@ -277,7 +197,13 @@ fun UniversalLivePlayerDialog(
                     }
 
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = {
+                            try {
+                                dahuaPlayer.stopPlay()
+                                dahuaPlayer.logout()
+                            } catch (_: Exception) {}
+                            onDismiss()
+                        },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -289,7 +215,7 @@ fun UniversalLivePlayerDialog(
                     }
                 }
 
-                // 2. VIDEO DISPLAY CONTAINER (16:9 Aspect Ratio)
+                // 2. VIDEO DISPLAY CONTAINER (16:9 Aspect Ratio) - SDK LÕI
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -297,40 +223,23 @@ fun UniversalLivePlayerDialog(
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                        // Dahua NetSDK SurfaceView
-                        AndroidView(
-                            factory = { ctx ->
-                                SurfaceView(ctx).apply {
-                                    dahuaSurfaceViewRef = this
-                                    holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                                        override fun surfaceCreated(h: android.view.SurfaceHolder) {
-                                            playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
-                                        }
-                                        override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, h1: Int) {}
-                                        override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
-                                            dahuaPlayer.stopPlay()
-                                        }
-                                    })
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        // Google ExoPlayer PlayerView
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = exoPlayer
-                                    useController = false
-                                }
-                            },
-                            update = { pv ->
-                                pv.player = exoPlayer
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                surfaceViewRef = this
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(h: SurfaceHolder) {
+                                        playSdkStream(selectedChannel, isSubStream)
+                                    }
+                                    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h1: Int) {}
+                                    override fun surfaceDestroyed(h: SurfaceHolder) {
+                                        dahuaPlayer.stopPlay()
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
 
                     // Loading State Overlay
                     if (isConnecting) {
@@ -344,7 +253,7 @@ fun UniversalLivePlayerDialog(
                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = if (playerMode == LivePlayerMode.DAHUA_NETSDK) "Đang kết nối NetSDK..." else "Đang mở luồng ExoPlayer H.265/H.264...",
+                                    text = "Đang kết nối thư viện SDK lõi...",
                                     color = Color.White,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium
@@ -402,7 +311,7 @@ fun UniversalLivePlayerDialog(
                                         ) {
                                             Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(12.dp))
                                             Spacer(modifier = Modifier.width(3.dp))
-                                            Text("Mở VLC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            Text("Mở VLC ngoài", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -419,13 +328,13 @@ fun UniversalLivePlayerDialog(
                         color = Color.Black.copy(alpha = 0.65f)
                     ) {
                         Text(
-                            text = if (playerMode == LivePlayerMode.DAHUA_NETSDK) "NetSDK • PlaySDK" else "ExoPlayer • RTSP/H.265",
+                            text = "NetSDK • PlaySDK (Lõi SDK)",
                             color = SuccessGreen,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.sp,
+                            fontSize = 8.5.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
                         )
                     }
                 }
@@ -439,85 +348,57 @@ fun UniversalLivePlayerDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
 
-                    // MODE SWITCHER (For Dahua devices: Choose between NetSDK vs RTSP)
-                    if (isDahuaHardware) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            FilterChip(
-                                selected = playerMode == LivePlayerMode.DAHUA_NETSDK,
-                                onClick = {
-                                    playerMode = LivePlayerMode.DAHUA_NETSDK
-                                    exoPlayer.stop()
-                                    retryTrigger++
-                                },
-                                shape = shapes.small,
-                                label = { Text("Dahua NetSDK (Lõi SDK)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.DeveloperBoard, contentDescription = null, modifier = Modifier.size(13.dp))
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = playerMode == LivePlayerMode.EXOPLAYER_RTSP,
-                                onClick = {
-                                    playerMode = LivePlayerMode.EXOPLAYER_RTSP
-                                    dahuaPlayer.stopPlay()
-                                    retryTrigger++
-                                },
-                                shape = shapes.small,
-                                label = { Text("ExoPlayer RTSP (Google)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Stream, contentDescription = null, modifier = Modifier.size(13.dp))
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // STREAM TYPE SELECTION CHIPS
+                    // STREAM TYPE SELECTION CHIPS (Luồng phụ vs Luồng chính)
                     Text(
-                        text = "Chọn luồng truyền hình ảnh:",
+                        text = "Chọn luồng truyền hình ảnh (SDK lõi):",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = colorScheme.onSurfaceVariant
                     )
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        streams.forEachIndexed { idx, st ->
-                            val isSelected = (selectedStreamIndex == idx)
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    selectedStreamIndex = idx
-                                    retryTrigger++
-                                    if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                        playDahuaNetSdk(selectedChannel, subStream = (idx != 0))
-                                    }
-                                },
-                                shape = shapes.small,
-                                label = {
-                                    Text(
-                                        text = if (idx == 0) "Luồng chính (Full HD)" else if (idx == 1) "Luồng phụ (Mượt mà)" else st.title,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (idx == 0) Icons.Default.HighQuality else Icons.Default.Speed,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            )
-                        }
+                        FilterChip(
+                            selected = isSubStream,
+                            onClick = {
+                                isSubStream = true
+                                retryTrigger++
+                            },
+                            shape = shapes.small,
+                            label = {
+                                Text(
+                                    text = "Luồng phụ (Mượt mà, nhanh)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSubStream) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(13.dp))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        FilterChip(
+                            selected = !isSubStream,
+                            onClick = {
+                                isSubStream = false
+                                retryTrigger++
+                            },
+                            shape = shapes.small,
+                            label = {
+                                Text(
+                                    text = "Luồng chính (Full HD)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (!isSubStream) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.HighQuality, contentDescription = null, modifier = Modifier.size(13.dp))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
                     // NVR CHANNEL SELECTION (If Multi-channel recorder)
@@ -541,9 +422,6 @@ fun UniversalLivePlayerDialog(
                                     onClick = {
                                         selectedChannel = ch
                                         retryTrigger++
-                                        if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                            playDahuaNetSdk(ch, subStream = (selectedStreamIndex != 0))
-                                        }
                                     },
                                     shape = shapes.small,
                                     label = { Text("CH ${ch + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
@@ -595,9 +473,6 @@ fun UniversalLivePlayerDialog(
                                 Button(
                                     onClick = {
                                         retryTrigger++
-                                        if (playerMode == LivePlayerMode.DAHUA_NETSDK && isDahuaHardware) {
-                                            playDahuaNetSdk(selectedChannel, subStream = (selectedStreamIndex != 0))
-                                        }
                                     },
                                     modifier = Modifier.height(48.dp),
                                     shape = shapes.small,
@@ -623,13 +498,13 @@ fun UniversalLivePlayerDialog(
                                     Toast.makeText(context, "Đã sao chép link RTSP", Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            modifier = Modifier.weight(1f).height(32.dp),
+                            modifier = Modifier.weight(1f).height(34.dp),
                             shape = shapes.small,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("Sao chép", style = MaterialTheme.typography.labelSmall)
+                            Text("Sao chép link", style = MaterialTheme.typography.labelSmall)
                         }
 
                         // Button 2: Open External Player (VLC / MX Player)
@@ -643,16 +518,16 @@ fun UniversalLivePlayerDialog(
                                     )
                                 }
                             },
-                            modifier = Modifier.weight(1.1f).height(32.dp),
+                            modifier = Modifier.weight(1.1f).height(34.dp),
                             shape = shapes.small,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                         ) {
                             Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("Mở bằng VLC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text("Mở VLC ngoài", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
 
-                        // Button 3: Playback (if Dahua and callback available)
+                        // Button 3: Playback (if Dahua or recorder and callback available)
                         if (onOpenPlayback != null && isDahuaHardware) {
                             Button(
                                 onClick = {
@@ -663,41 +538,13 @@ fun UniversalLivePlayerDialog(
                                     containerColor = colorScheme.tertiary,
                                     contentColor = colorScheme.onTertiary
                                 ),
-                                modifier = Modifier.weight(1f).height(32.dp),
+                                modifier = Modifier.weight(1f).height(34.dp),
                                 shape = shapes.small,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
                                 Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text("Xem lại", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    // RTSP URL Display snippet
-                    currentStream?.let { st ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = shapes.extraSmall,
-                            color = colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Link, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(13.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = st.rtspUrl,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
                             }
                         }
                     }
