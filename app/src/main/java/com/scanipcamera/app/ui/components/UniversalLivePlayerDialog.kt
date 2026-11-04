@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,7 +68,7 @@ import java.util.Locale
 /**
  * Trình phát trực tiếp camera sử dụng thư viện SDK lõi (NetSDK / PlaySDK).
  * Hỗ trợ chế độ xem toàn màn hình (Fullscreen) tự động xoay ngang, ẩn thanh điều hướng,
- * tối ưu hóa hiệu năng và loại bỏ các chi tiết thừa thãi để giao diện gọn gàng, hiện đại.
+ * nút chuyển đổi luồng HD/SD siêu nhanh và hiển thị đầy đủ số Serial (SN).
  */
 @Composable
 fun UniversalLivePlayerDialog(
@@ -94,13 +95,13 @@ fun UniversalLivePlayerDialog(
     var selectedChannel by remember { mutableIntStateOf(0) }
     var totalChannels by remember { mutableIntStateOf(if (device.channelCount > 0) device.channelCount else 1) }
 
-    // Mặc định luôn sử dụng luồng phụ (Sub-stream) để tối ưu hóa tốc độ mở tức thì và độ mượt
-    val isSubStream = true
+    // Mặc định ban đầu dùng luồng phụ (SD: Sub-stream) để mở tức thì; có nút bấm chuyển sang luồng chính (HD: Main-stream)
+    var isSubStream by remember { mutableStateOf(true) }
 
-    val streams = remember(device, username, password, selectedChannel) {
+    val streams = remember(device, username, password, selectedChannel, isSubStream) {
         RtspHelper.generateStreams(device, username, password, channel = selectedChannel + 1)
     }
-    val currentStream: RtspStreamInfo? = streams.firstOrNull()
+    val currentStream: RtspStreamInfo? = if (isSubStream && streams.size > 1) streams[1] else streams.firstOrNull()
 
     var isPlaying by remember { mutableStateOf(false) }
     var isConnecting by remember { mutableStateOf(true) }
@@ -167,8 +168,8 @@ fun UniversalLivePlayerDialog(
         }
     }
 
-    // Tự động kích hoạt phát khi thay đổi kênh hoặc nhấn thử lại
-    LaunchedEffect(selectedChannel, retryTrigger) {
+    // Tự động kích hoạt phát khi thay đổi kênh, chế độ HD/SD hoặc nhấn thử lại
+    LaunchedEffect(selectedChannel, isSubStream, retryTrigger) {
         surfaceViewRef?.let {
             playSdkStream(selectedChannel, isSubStream)
         }
@@ -306,7 +307,7 @@ fun UniversalLivePlayerDialog(
                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Đang tải luồng trực tiếp...",
+                                    text = if (!isSubStream) "Đang tải luồng chính HD..." else "Đang tải luồng trực tiếp...",
                                     color = Color.White,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
@@ -405,7 +406,7 @@ fun UniversalLivePlayerDialog(
                                             .background(Color.Black.copy(alpha = 0.5f), CircleShape)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.ArrowBack,
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = "Thoát toàn màn hình",
                                             tint = Color.White,
                                             modifier = Modifier.size(20.dp)
@@ -427,7 +428,7 @@ fun UniversalLivePlayerDialog(
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "${device.model.ifBlank { "Camera" }} • ${device.ipv4Address}",
+                                        text = "${device.model.ifBlank { "Camera" }} • ${device.ipv4Address}${if (device.serialNumber.isNotBlank()) " • SN: ${device.serialNumber}" else ""}",
                                         color = Color.White,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
@@ -436,7 +437,7 @@ fun UniversalLivePlayerDialog(
                                     )
                                 }
 
-                                // Right Controls in Top Bar: Channel Selector + Snapshot + Reload + Exit Fullscreen
+                                // Right Controls in Top Bar: Channel Selector + HD/SD Switcher + Snapshot + Reload + Exit Fullscreen
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -466,6 +467,41 @@ fun UniversalLivePlayerDialog(
                                                     )
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    // Nút chuyển đổi SD / HD trong chế độ toàn màn hình
+                                    Surface(
+                                        onClick = {
+                                            isSubStream = !isSubStream
+                                            retryTrigger++
+                                            Toast.makeText(
+                                                context,
+                                                if (!isSubStream) "Đã chuyển sang luồng chính HD" else "Đã chuyển sang luồng phụ SD",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        shape = shapes.small,
+                                        color = if (!isSubStream) colorScheme.primary else Color.Black.copy(alpha = 0.6f),
+                                        border = BorderStroke(1.dp, if (!isSubStream) colorScheme.primary else Color.White.copy(alpha = 0.5f))
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (!isSubStream) Icons.Default.HighQuality else Icons.Default.Sd,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = if (!isSubStream) "HD" else "SD",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
                                     }
 
@@ -586,7 +622,7 @@ fun UniversalLivePlayerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${device.ipv4Address} • SDK Port: ${if (device.sdkPort > 0) device.sdkPort else 37777}",
+                                    text = "${device.ipv4Address} • SDK: ${if (device.sdkPort > 0) device.sdkPort else 37777}${if (device.serialNumber.isNotBlank()) " • SN: ${device.serialNumber}" else ""}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = colorScheme.onSurfaceVariant
@@ -651,7 +687,7 @@ fun UniversalLivePlayerDialog(
                                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "Đang kết nối SDK lõi...",
+                                        text = if (!isSubStream) "Đang kết nối luồng chính HD..." else "Đang kết nối SDK lõi...",
                                         color = Color.White,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Medium
@@ -717,21 +753,64 @@ fun UniversalLivePlayerDialog(
                             }
                         }
 
-                        // Nút Toàn màn hình nhanh (Góc dưới bên phải màn hình video)
-                        IconButton(
-                            onClick = { isFullscreen = true },
+                        // Overlay điều khiển ở góc dưới bên phải màn hình video: Nút SD/HD + Nút Toàn màn hình
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .size(32.dp)
-                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = "Toàn màn hình",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            // Nút chuyển đổi SD / HD
+                            Surface(
+                                onClick = {
+                                    isSubStream = !isSubStream
+                                    retryTrigger++
+                                    Toast.makeText(
+                                        context,
+                                        if (!isSubStream) "Chuyển sang luồng chính (HD)" else "Chuyển sang luồng phụ (SD)",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                shape = shapes.small,
+                                color = if (!isSubStream) colorScheme.primary else Color.Black.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, if (!isSubStream) colorScheme.primary else Color.White.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (!isSubStream) Icons.Default.HighQuality else Icons.Default.Sd,
+                                        contentDescription = "Chất lượng hình ảnh",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = if (!isSubStream) "HD" else "SD",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+
+                            // Nút Toàn màn hình nhanh
+                            IconButton(
+                                onClick = { isFullscreen = true },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Fullscreen,
+                                    contentDescription = "Toàn màn hình",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
 
@@ -830,21 +909,56 @@ fun UniversalLivePlayerDialog(
                         // THANH NÚT THAO TÁC (ACTION TOOLBAR)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Nút 1: Toàn màn hình
                             Button(
                                 onClick = { isFullscreen = true },
-                                modifier = Modifier.weight(1.15f).height(34.dp),
+                                modifier = Modifier.weight(1.1f).height(34.dp),
                                 shape = shapes.small,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
-                                Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
                                 Text("Toàn màn hình", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
 
-                            // Nút 2: Mở VLC ngoài
+                            // Nút 2: Chuyển đổi HD / SD
+                            FilledTonalButton(
+                                onClick = {
+                                    isSubStream = !isSubStream
+                                    retryTrigger++
+                                    Toast.makeText(
+                                        context,
+                                        if (!isSubStream) "Chuyển sang luồng chính (HD)" else "Chuyển sang luồng phụ (SD)",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                colors = if (!isSubStream) {
+                                    ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colorScheme.primary,
+                                        contentColor = colorScheme.onPrimary
+                                    )
+                                } else ButtonDefaults.filledTonalButtonColors(),
+                                modifier = Modifier.weight(0.95f).height(34.dp),
+                                shape = shapes.small,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (!isSubStream) Icons.Default.HighQuality else Icons.Default.Sd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = if (!isSubStream) "Chuẩn HD" else "Chuyển HD",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            // Nút 3: Mở VLC ngoài
                             FilledTonalButton(
                                 onClick = {
                                     currentStream?.rtspUrl?.let { url ->
@@ -855,16 +969,16 @@ fun UniversalLivePlayerDialog(
                                         )
                                     }
                                 },
-                                modifier = Modifier.weight(1.05f).height(34.dp),
+                                modifier = Modifier.weight(0.9f).height(34.dp),
                                 shape = shapes.small,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
                                 Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
                                 Text("Mở VLC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
 
-                            // Nút 3: Xem lại (Nếu thiết bị là Dahua/KBVision/Imou và có hàm gọi)
+                            // Nút 4: Xem lại (Nếu thiết bị là Dahua/KBVision/Imou và có hàm gọi)
                             if (onOpenPlayback != null && isDahuaHardware) {
                                 Button(
                                     onClick = {
@@ -875,17 +989,17 @@ fun UniversalLivePlayerDialog(
                                         containerColor = colorScheme.tertiary,
                                         contentColor = colorScheme.onTertiary
                                     ),
-                                    modifier = Modifier.weight(0.95f).height(34.dp),
+                                    modifier = Modifier.weight(0.9f).height(34.dp),
                                     shape = shapes.small,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                                 ) {
                                     Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(13.dp))
-                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Spacer(modifier = Modifier.width(2.dp))
                                     Text("Xem lại", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            // Nút 4: Sao chép link RTSP
+                            // Nút 5: Sao chép link RTSP
                             OutlinedButton(
                                 onClick = {
                                     currentStream?.rtspUrl?.let { url ->
@@ -894,13 +1008,11 @@ fun UniversalLivePlayerDialog(
                                         Toast.makeText(context, "Đã sao chép link RTSP", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                modifier = Modifier.weight(0.95f).height(34.dp),
+                                modifier = Modifier.height(34.dp),
                                 shape = shapes.small,
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("Sao chép", style = MaterialTheme.typography.labelSmall)
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép link", modifier = Modifier.size(14.dp))
                             }
                         }
                     }
