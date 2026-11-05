@@ -3,7 +3,11 @@ package com.scanipcamera.app.ui.components
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.bluetooth.BluetoothAdapter
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -111,16 +115,53 @@ fun WifiCameraInitDialog(
     var apStatusMsg by remember { mutableStateOf<String?>(null) }
     var isApProvisioning by remember { mutableStateOf(false) }
 
-    // Tự động quét BLE nếu đang ở tab Không dây / BLE
-    DisposableEffect(parentTab, wirelessSubTab) {
-        if (parentTab == 1 && wirelessSubTab == 0) {
+    var hasBlePermission by remember {
+        mutableStateOf(BleCameraManager.hasPermissions(context))
+    }
+    var isBtEnabled by remember {
+        mutableStateOf(BleCameraManager.isBluetoothEnabled())
+    }
+
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val granted = BleCameraManager.hasPermissions(context)
+        hasBlePermission = granted
+        if (granted && parentTab == 1 && wirelessSubTab == 0) {
             BleCameraManager.startScan(context)
-        } else {
-            BleCameraManager.stopScan()
         }
+    }
+
+    val enableBtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        isBtEnabled = BleCameraManager.isBluetoothEnabled()
+        if (isBtEnabled && hasBlePermission && parentTab == 1 && wirelessSubTab == 0) {
+            BleCameraManager.startScan(context)
+        }
+    }
+
+    // Tự động kiểm tra quyền và quét BLE nếu đang ở tab Không dây / BLE
+    LaunchedEffect(parentTab, wirelessSubTab) {
+        if (parentTab == 1 && wirelessSubTab == 0) {
+            hasBlePermission = BleCameraManager.hasPermissions(context)
+            isBtEnabled = BleCameraManager.isBluetoothEnabled()
+            if (!hasBlePermission) {
+                blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
+            } else if (isBtEnabled) {
+                BleCameraManager.startScan(context)
+            }
+        }
+    }
+
+    DisposableEffect(parentTab, wirelessSubTab) {
         onDispose {
-            BleCameraManager.stopScan()
-            SmartConfigHelper.stopSmartConfig()
+            if (parentTab != 1 || wirelessSubTab != 0) {
+                BleCameraManager.stopScan()
+            }
+            if (parentTab != 1 || wirelessSubTab != 1) {
+                SmartConfigHelper.stopSmartConfig()
+            }
         }
     }
 
@@ -223,7 +264,15 @@ fun WifiCameraInitDialog(
                         selected = parentTab == 1,
                         onClick = {
                             parentTab = 1
-                            if (wirelessSubTab == 0) BleCameraManager.startScan(context)
+                            hasBlePermission = BleCameraManager.hasPermissions(context)
+                            isBtEnabled = BleCameraManager.isBluetoothEnabled()
+                            if (wirelessSubTab == 0) {
+                                if (!hasBlePermission) {
+                                    blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
+                                } else if (isBtEnabled) {
+                                    BleCameraManager.startScan(context)
+                                }
+                            }
                         },
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -649,7 +698,13 @@ fun WifiCameraInitDialog(
                                 selected = wirelessSubTab == 0,
                                 onClick = {
                                     wirelessSubTab = 0
-                                    BleCameraManager.startScan(context)
+                                    hasBlePermission = BleCameraManager.hasPermissions(context)
+                                    isBtEnabled = BleCameraManager.isBluetoothEnabled()
+                                    if (!hasBlePermission) {
+                                        blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
+                                    } else if (isBtEnabled) {
+                                        BleCameraManager.startScan(context)
+                                    }
                                     SmartConfigHelper.stopSmartConfig()
                                 },
                                 text = { Text("Bluetooth BLE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
@@ -693,14 +748,118 @@ fun WifiCameraInitDialog(
                                         )
                                     }
                                     TextButton(
-                                        onClick = { BleCameraManager.startScan(context) },
+                                        onClick = {
+                                            hasBlePermission = BleCameraManager.hasPermissions(context)
+                                            isBtEnabled = BleCameraManager.isBluetoothEnabled()
+                                            if (!hasBlePermission) {
+                                                blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
+                                            } else if (!isBtEnabled) {
+                                                try {
+                                                    enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                                                } catch (_: Exception) {}
+                                            } else {
+                                                BleCameraManager.startScan(context)
+                                            }
+                                        },
                                         enabled = !isBleScanning
                                     ) {
                                         Text("Quét lại", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
 
-                                if (bleCameras.isEmpty()) {
+                                if (!hasBlePermission) {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = colorScheme.errorContainer.copy(alpha = 0.4f)
+                                        ),
+                                        border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.5f)),
+                                        shape = shapes.small
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.Security, contentDescription = null, tint = colorScheme.error, modifier = Modifier.size(20.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    "Cần cấp quyền Thiết bị lân cận (Bluetooth)",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colorScheme.error
+                                                )
+                                            }
+                                            Text(
+                                                "Android yêu cầu cấp quyền 'Thiết bị lân cận' để tìm kiếm và truyền thông tin Wi-Fi tới camera.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = {
+                                                        blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
+                                                    },
+                                                    shape = shapes.small,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = colorScheme.error)
+                                                ) {
+                                                    Text("Cấp quyền ngay", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                            data = Uri.fromParts("package", context.packageName, null)
+                                                        }
+                                                        context.startActivity(intent)
+                                                    },
+                                                    shape = shapes.small
+                                                ) {
+                                                    Text("Cài đặt máy", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (!isBtEnabled) {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = colorScheme.tertiaryContainer.copy(alpha = 0.4f)
+                                        ),
+                                        border = BorderStroke(1.dp, colorScheme.tertiary.copy(alpha = 0.5f)),
+                                        shape = shapes.small
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.BluetoothDisabled, contentDescription = null, tint = colorScheme.tertiary, modifier = Modifier.size(20.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    "Bluetooth đang tắt",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colorScheme.onTertiaryContainer
+                                                )
+                                            }
+                                            Text(
+                                                "Vui lòng bật Bluetooth để điện thoại có thể quét tìm camera ở gần bạn.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    try {
+                                                        enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                                                    } catch (_: Exception) {}
+                                                },
+                                                shape = shapes.small
+                                            ) {
+                                                Text("Bật Bluetooth", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                } else if (bleCameras.isEmpty()) {
                                     Surface(
                                         shape = shapes.small,
                                         color = colorScheme.surfaceContainerHigh,
