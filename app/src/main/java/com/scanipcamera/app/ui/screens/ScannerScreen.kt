@@ -312,11 +312,11 @@ fun ScannerScreen(
                         .padding(horizontal = 10.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // 1. Cài Wi-Fi & Bluetooth BLE
+                    // 1. Khởi tạo Thiết bị (Có dây & Không dây)
                     SuggestionChip(
                         onClick = { viewModel.openWifiCameraInitDialog() },
-                        label = { Text("Cài Wi-Fi/BLE", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) },
-                        icon = { Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(14.dp), tint = colorScheme.secondary) },
+                        label = { Text("Khởi tạo (Dây/Wi-Fi)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) },
+                        icon = { Icon(Icons.Default.SettingsInputAntenna, contentDescription = null, modifier = Modifier.size(14.dp), tint = colorScheme.secondary) },
                         shape = shapes.small,
                         colors = SuggestionChipDefaults.suggestionChipColors(
                             containerColor = colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -881,12 +881,21 @@ fun ScannerScreen(
             )
         }
 
-        // Wi-Fi Camera Initialization Dialog
+        // Wi-Fi & Wired Camera Initialization Dialog (Có dây & Không dây)
         if (showWifiCameraInitDialog) {
             WifiCameraInitDialog(
                 currentWifiSsid = wifiInfo.ssid,
                 defaultCameraPassword = defaultPassword,
+                unactivatedDevices = devices.filter { !it.isActivated },
+                suggestedStartIp = viewModel.getSuggestedFreeStartIp(),
+                phoneGateway = wifiInfo.gateway,
+                phoneSubnetMask = wifiInfo.subnetMask,
+                defaultEmail = googleUser.email,
                 onDismiss = { viewModel.closeWifiCameraInitDialog() },
+                onActivateWired = { targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime ->
+                    viewModel.activateDeviceWithConfig(targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime)
+                },
+                onRefreshScan = { viewModel.startScanning() },
                 onSuccessFinish = {
                     viewModel.closeWifiCameraInitDialog()
                     viewModel.startScanning()

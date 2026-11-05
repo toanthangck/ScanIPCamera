@@ -1,6 +1,7 @@
 package com.scanipcamera.app.data.scanner
 
 import android.util.Log
+import com.company.SmartConfig.ISmartConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,16 @@ object SmartConfigHelper {
         stopSmartConfig()
         _isBroadcasting.value = true
         _countdownSec.value = 60
+
+        // Kích hoạt đồng thời thư viện native Dahua SmartConfig nếu khả dụng
+        if (ISmartConfig.isAvailable) {
+            try {
+                ISmartConfig.ConfigIPCWifi("", ssid, password, 60)
+                Log.d(TAG, "Dahua Native ISmartConfig.ConfigIPCWifi started.")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Dahua ISmartConfig native error: ${t.message}")
+            }
+        }
 
         job = scope.launch(Dispatchers.IO) {
             var socket: DatagramSocket? = null
@@ -78,6 +89,11 @@ object SmartConfigHelper {
                 Log.w(TAG, "SmartConfig error: ${e.message}")
             } finally {
                 socket?.close()
+                if (ISmartConfig.isAvailable) {
+                    try {
+                        ISmartConfig.StopSearchIPCWifi()
+                    } catch (_: Throwable) {}
+                }
                 _isBroadcasting.value = false
                 withContext(Dispatchers.Main) {
                     onComplete()
@@ -89,6 +105,11 @@ object SmartConfigHelper {
     fun stopSmartConfig() {
         job?.cancel()
         job = null
+        if (ISmartConfig.isAvailable) {
+            try {
+                ISmartConfig.StopSearchIPCWifi()
+            } catch (_: Throwable) {}
+        }
         _isBroadcasting.value = false
         _countdownSec.value = 0
     }

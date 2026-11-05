@@ -11,7 +11,9 @@ import com.company.NetSDK.INetSDK
 import com.company.NetSDK.NET_DEVICEINFO_Ex
 import com.company.NetSDK.NET_IN_INIT_DEVICE_ACCOUNT
 import com.company.NetSDK.NET_IN_LOGIN_WITH_HIGHLEVEL_SECURITY
+import com.company.NetSDK.NET_IN_SET_DEV_WIFI
 import com.company.NetSDK.NET_OUT_INIT_DEVICE_ACCOUNT
+import com.company.NetSDK.NET_OUT_SET_DEV_WIFI
 import com.company.NetSDK.NET_OUT_LOGIN_WITH_HIGHLEVEL_SECURITY
 import com.company.NetSDK.NET_PARAM
 import com.company.NetSDK.NET_TIME
@@ -418,6 +420,45 @@ object DahuaNetSdkManager {
                 Result.success("Kích hoạt thiết bị Dahua/IMOU thành công qua NetSDK!")
             } else {
                 Result.failure(Exception("Lỗi NetSDK InitDevAccount: mã lỗi ${INetSDK.GetLastError()}"))
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun setDeviceWifi(
+        ip: String,
+        port: Int = 37777,
+        mac: String = "",
+        ssid: String,
+        password: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!init()) return@withContext Result.failure(Exception("NetSDK chưa được khởi tạo"))
+        try {
+            val stuIn = NET_IN_SET_DEV_WIFI().apply {
+                nPort = port
+                nEnable = 1
+                val ipBytes = ip.trim().toByteArray(Charsets.UTF_8)
+                System.arraycopy(ipBytes, 0, szDevIP, 0, minOf(ipBytes.size, szDevIP.size))
+
+                if (mac.isNotBlank()) {
+                    val macBytes = mac.trim().toByteArray(Charsets.UTF_8)
+                    System.arraycopy(macBytes, 0, szMacAddr, 0, minOf(macBytes.size, szMacAddr.size))
+                }
+
+                val ssidBytes = ssid.trim().toByteArray(Charsets.UTF_8)
+                System.arraycopy(ssidBytes, 0, szSSID, 0, minOf(ssidBytes.size, szSSID.size))
+
+                val passBytes = password.trim().toByteArray(Charsets.UTF_8)
+                System.arraycopy(passBytes, 0, szWPAKeys, 0, minOf(passBytes.size, szWPAKeys.size))
+            }
+            val stuOut = NET_OUT_SET_DEV_WIFI()
+            val ok = INetSDK.SetDevWifiInfo(stuIn, stuOut, 5000)
+            if (ok) {
+                Result.success("Đã gửi cấu hình Wi-Fi xuống thiết bị thành công!")
+            } else {
+                val err = INetSDK.GetLastError()
+                Result.failure(Exception("Lỗi SetDevWifiInfo: mã lỗi $err"))
             }
         } catch (t: Throwable) {
             Result.failure(t)
