@@ -109,6 +109,11 @@ class DeviceScannerManager(private val context: Context) {
                 val mergedChannels = if (existing.channelCount > 0) existing.channelCount else device.channelCount
                 val mergedProtocol = if (device.rawProtocol == "SADP" || device.rawProtocol == "DHIP") device.rawProtocol else existing.rawProtocol
 
+                val mergedActivated = when {
+                    !device.isActivated || !existing.isActivated -> false
+                    else -> true
+                }
+
                 val merged = existing.copy(
                     id = if (mergedMac.isNotBlank()) mergedMac else (if (mergedSerial.isNotBlank()) mergedSerial else existing.ipv4Address),
                     macAddress = mergedMac,
@@ -120,7 +125,8 @@ class DeviceScannerManager(private val context: Context) {
                     rawProtocol = mergedProtocol,
                     httpPort = if (device.httpPort > 0) device.httpPort else existing.httpPort,
                     sdkPort = if (device.sdkPort > 0) device.sdkPort else existing.sdkPort,
-                    verifiedOpenPorts = existing.verifiedOpenPorts + device.verifiedOpenPorts
+                    verifiedOpenPorts = existing.verifiedOpenPorts + device.verifiedOpenPorts,
+                    isActivated = mergedActivated
                 )
 
                 if (existingKey != finalKey) {

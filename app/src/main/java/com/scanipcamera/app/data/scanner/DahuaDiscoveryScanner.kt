@@ -277,6 +277,18 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val dhcpVal = findValueInJson(root, "dhcp", "DHCP")
             val isDhcp = (dhcpVal.equals("true", ignoreCase = true) || dhcpVal == "1")
 
+            // Parse initialization/activation status from Dahua ConfigTool protocol:
+            // "Init": 1 = Uninitialized (factory default), 2 = Initialized
+            val initVal = findValueInJson(root, "Init", "InitStatus", "byInitStatus", "init", "initStatus")
+            val isActivated = when {
+                initVal == "1" -> false
+                initVal == "2" -> true
+                initVal.equals("false", ignoreCase = true) -> false
+                initVal.equals("true", ignoreCase = true) -> true
+                hostIp == "192.168.1.108" -> false // Factory default uninitialized IP
+                else -> true
+            }
+
             var brand = DeviceBrand.fromModelOrVendor("$machineName $serialNo $mac")
             if (brand == DeviceBrand.UNKNOWN || brand == DeviceBrand.ONVIF) {
                 val macBrand = DeviceBrand.fromMacAddress(mac)
@@ -296,7 +308,7 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
                 ipv4SubnetMask = subnetMask,
                 ipv4Gateway = gateway,
                 isDhcpEnabled = isDhcp,
-                isActivated = true,
+                isActivated = isActivated,
                 httpPort = httpPort,
                 sdkPort = sdkPort,
                 rtspPort = rtspPort,

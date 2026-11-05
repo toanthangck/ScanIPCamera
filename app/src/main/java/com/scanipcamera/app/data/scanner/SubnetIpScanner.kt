@@ -146,6 +146,10 @@ class SubnetIpScanner {
                                                 else -> 0
                                             }
 
+                                            // Device reset to default factory IP is awaiting activation/initialization
+                                            val isDefaultUnactivatedIp = (targetIp == "192.168.1.108" && (brand == DeviceBrand.DAHUA || brand == DeviceBrand.IMOU || brand == DeviceBrand.KBVISION || openPorts.contains(37777))) ||
+                                                                         (targetIp == "192.168.1.64" && (brand == DeviceBrand.HIKVISION || openPorts.contains(8000)))
+
                                             val device = CameraDevice(
                                                 id = if (mac.isNotBlank()) mac else (if (serial.isNotBlank()) serial else targetIp),
                                                 brand = brand,
@@ -159,7 +163,8 @@ class SubnetIpScanner {
                                                 sdkPort = detectedSdk,
                                                 rtspPort = detectedRtsp,
                                                 rawProtocol = "PING/PORT",
-                                                verifiedOpenPorts = openPorts
+                                                verifiedOpenPorts = openPorts,
+                                                isActivated = !isDefaultUnactivatedIp
                                             )
                                             onDeviceFound(device)
                                         }

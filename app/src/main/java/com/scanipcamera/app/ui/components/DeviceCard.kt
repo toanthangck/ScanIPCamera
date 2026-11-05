@@ -89,6 +89,7 @@ fun DeviceCard(
 
     val containerColor = when {
         isIpConflict -> colorScheme.errorContainer.copy(alpha = 0.25f)
+        !device.isActivated -> colorScheme.surfaceVariant.copy(alpha = 0.55f) // Màu xám chờ kích hoạt
         isRecorder -> colorScheme.tertiaryContainer.copy(alpha = 0.16f)
         isExpanded -> colorScheme.surfaceVariant.copy(alpha = 0.40f)
         else -> colorScheme.surface
@@ -96,6 +97,7 @@ fun DeviceCard(
 
     val borderColor = when {
         isIpConflict -> colorScheme.error
+        !device.isActivated -> WarningAmber.copy(alpha = 0.85f) // Viền vàng cam nổi bật
         !isSameSubnet -> WarningAmber.copy(alpha = 0.75f)
         isRecorder -> colorScheme.tertiary.copy(alpha = 0.55f)
         isExpanded -> colorScheme.primary.copy(alpha = 0.45f)
@@ -264,22 +266,33 @@ fun DeviceCard(
                     }
                 }
 
-                // 7. Chưa kích hoạt
+                // 7. Huy hiệu Chờ kích hoạt (Rõ ràng, đẹp mắt)
                 if (!device.isActivated) {
                     Surface(
                         onClick = onActivateClick,
-                        color = colorScheme.error,
+                        color = WarningAmber,
                         shape = shapes.extraSmall,
                         modifier = Modifier.padding(horizontal = 2.dp)
                     ) {
-                        Text(
-                            text = "ACTIVE",
-                            color = colorScheme.onError,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 7.5.sp,
-                            fontWeight = FontWeight.Black,
-                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockReset,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(9.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text(
+                                text = "CHỜ KÍCH HOẠT",
+                                color = Color.Black,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
                     }
                 }
 
@@ -496,14 +509,34 @@ fun DeviceCard(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Nút 1: Xem trực tiếp (Primary M3 Button)
-                        Button(
-                            onClick = onLiveViewClick,
-                            shape = shapes.small,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .height(28.dp)
+                        // Nút 1: Nếu chưa kích hoạt thì ưu tiên nút Kích hoạt, nếu đã kích hoạt thì Xem trực tiếp
+                        if (!device.isActivated) {
+                            Button(
+                                onClick = onActivateClick,
+                                shape = shapes.small,
+                                colors = ButtonDefaults.buttonColors(containerColor = WarningAmber, contentColor = Color.Black),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(28.dp)
+                            ) {
+                                Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Kích hoạt thiết bị",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = onLiveViewClick,
+                                shape = shapes.small,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(28.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(3.dp))
@@ -514,6 +547,7 @@ fun DeviceCard(
                                 fontSize = 10.5.sp
                             )
                         }
+                    }
 
                         // Nút 2: Đổi IP (FilledTonalButton M3)
                         FilledTonalButton(

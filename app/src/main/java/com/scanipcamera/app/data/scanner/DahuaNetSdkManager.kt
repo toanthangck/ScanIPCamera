@@ -115,7 +115,12 @@ object DahuaNetSdkManager {
             } else it
         }
 
-        val isActivated = info.byInitStatus != 1.toByte()
+        val isActivated = when {
+            info.byInitStatus == 1.toByte() -> false
+            info.byInitStatus == 2.toByte() -> true
+            ip == "192.168.1.108" -> false
+            else -> true
+        }
 
         return CameraDevice(
             id = if (mac.isNotBlank()) mac else (if (serialNo.isNotBlank()) serialNo else ip),

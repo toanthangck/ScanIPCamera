@@ -355,6 +355,7 @@ object DeviceDeepProbe {
             var httpPort = 80
             var mac = ""
             var softwareVersion = ""
+            var isActivated = if (fallbackIp == "192.168.1.64") false else true
 
             while (eventType != XmlPullParser.END_DOCUMENT) {
                 when (eventType) {
@@ -372,6 +373,7 @@ object DeviceDeepProbe {
                                 "httpport" -> httpPort = text.toIntOrNull() ?: 80
                                 "mac" -> mac = text.uppercase().replace("-", ":")
                                 "softwareversion" -> softwareVersion = text
+                                "activated" -> isActivated = text.equals("true", ignoreCase = true)
                             }
                         }
                     }
@@ -398,7 +400,8 @@ object DeviceDeepProbe {
                 httpPort = httpPort,
                 sdkPort = ipv4Port,
                 firmwareVersion = softwareVersion,
-                rawProtocol = "SADP"
+                rawProtocol = "SADP",
+                isActivated = isActivated
             )
         } catch (e: Exception) {
             return null
@@ -413,11 +416,13 @@ object DeviceDeepProbe {
         val serial = if (primary.serialNumber.isNotBlank()) primary.serialNumber else secondary.serialNumber
         val model = if (primary.model != "Dahua Device" && primary.model.isNotBlank()) primary.model else secondary.model
 
+        val mergedActivated = if (!primary.isActivated || !secondary.isActivated) false else true
         return primary.copy(
             id = if (mac.isNotBlank()) mac else (if (serial.isNotBlank()) serial else primary.ipv4Address),
             macAddress = mac,
             serialNumber = serial,
-            model = model
+            model = model,
+            isActivated = mergedActivated
         )
     }
 }
