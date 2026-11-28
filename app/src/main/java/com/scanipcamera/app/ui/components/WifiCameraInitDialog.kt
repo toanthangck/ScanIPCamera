@@ -61,7 +61,7 @@ fun WifiCameraInitDialog(
     phoneSubnetMask: String = "255.255.255.0",
     defaultEmail: String = "",
     onDismiss: () -> Unit,
-    onActivateWired: (device: CameraDevice, password: String, email: String, shouldChangeIp: Boolean, newIp: String, isDhcp: Boolean, syncTime: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onActivateWired: (device: CameraDevice, password: String, email: String, shouldChangeIp: Boolean, newIp: String, isDhcp: Boolean, syncTime: Boolean, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onRefreshScan: () -> Unit = {},
     onSuccessFinish: () -> Unit
 ) {
@@ -154,14 +154,11 @@ fun WifiCameraInitDialog(
         }
     }
 
-    DisposableEffect(parentTab, wirelessSubTab) {
+    // Dừng quét BLE / SmartConfig khi hộp thoại bị gỡ khỏi màn hình (đổi tab đã tự dừng trong onClick)
+    DisposableEffect(Unit) {
         onDispose {
-            if (parentTab != 1 || wirelessSubTab != 0) {
-                BleCameraManager.stopScan()
-            }
-            if (parentTab != 1 || wirelessSubTab != 1) {
-                SmartConfigHelper.stopSmartConfig()
-            }
+            BleCameraManager.stopScan()
+            SmartConfigHelper.stopSmartConfig()
         }
     }
 
@@ -263,16 +260,8 @@ fun WifiCameraInitDialog(
                     Tab(
                         selected = parentTab == 1,
                         onClick = {
+                            // Quyền & quét BLE được xử lý trong LaunchedEffect(parentTab, wirelessSubTab)
                             parentTab = 1
-                            hasBlePermission = BleCameraManager.hasPermissions(context)
-                            isBtEnabled = BleCameraManager.isBluetoothEnabled()
-                            if (wirelessSubTab == 0) {
-                                if (!hasBlePermission) {
-                                    blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
-                                } else if (isBtEnabled) {
-                                    BleCameraManager.startScan(context)
-                                }
-                            }
                         },
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -602,7 +591,10 @@ fun WifiCameraInitDialog(
 
                                 isWiredActivating = true
                                 wiredStatusMsg = "Đang gửi lệnh kích hoạt NetSDK / SADP..."
-                                onActivateWired(targetDev, adminPassword, recoveryEmail, shouldChangeIp, targetNewIp, isDhcp, syncTime)
+                                onActivateWired(targetDev, adminPassword, recoveryEmail, shouldChangeIp, targetNewIp, isDhcp, syncTime) { ok, msg ->
+                                    isWiredActivating = false
+                                    wiredStatusMsg = (if (ok) "✅ " else "⚠️ ") + msg
+                                }
                             },
                             enabled = !isWiredActivating && adminPassword.isNotBlank(),
                             modifier = Modifier
@@ -697,14 +689,8 @@ fun WifiCameraInitDialog(
                             Tab(
                                 selected = wirelessSubTab == 0,
                                 onClick = {
+                                    // Quyền & quét BLE được xử lý trong LaunchedEffect(parentTab, wirelessSubTab)
                                     wirelessSubTab = 0
-                                    hasBlePermission = BleCameraManager.hasPermissions(context)
-                                    isBtEnabled = BleCameraManager.isBluetoothEnabled()
-                                    if (!hasBlePermission) {
-                                        blePermissionLauncher.launch(BleCameraManager.getRequiredPermissions())
-                                    } else if (isBtEnabled) {
-                                        BleCameraManager.startScan(context)
-                                    }
                                     SmartConfigHelper.stopSmartConfig()
                                 },
                                 text = { Text("Bluetooth BLE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
@@ -1120,22 +1106,30 @@ fun WifiCameraInitDialog(
                                         apStatusMsg = "Đang gửi cấu hình Wi-Fi xuống Camera qua NetSDK..."
 
                                         coroutineScope.launch {
-                                            // 1. Gửi cấu hình Wi-Fi qua NetSDK
-                                            val wifiRes = DahuaNetSdkManager.setDeviceWifi(
-                                                ip = apCameraIp.trim(),
-                                                ssid = wifiSsid.trim(),
-                                                password = wifiPassword.trim()
-                                            )
-
-                                            // 2. Kích hoạt tài khoản nếu có mật khẩu admin
+                                            // 1. Kích hoạt tài khoản TRƯỚC (khi đã gửi Wi-Fi, camera sẽ rời điểm phát SoftAP)
                                             if (adminPassword.isNotBlank()) {
-                                                DahuaNetSdkManager.initDeviceAccount(
+                                                apStatusMsg = "Đang kích hoạt tài khoản admin qua NetSDK..."
+                                                val initRes = DahuaNetSdkManager.initDeviceAccount(
                                                     mac = "",
                                                     targetIp = apCameraIp.trim(),
                                                     password = adminPassword.trim(),
                                                     email = recoveryEmail.trim()
                                                 )
+                                                val alreadyActive = initRes.exceptionOrNull()?.message?.contains("đã được kích hoạt") == true
+                                                if (initRes.isFailure && !alreadyActive) {
+                                                    isApProvisioning = false
+                                                    apStatusMsg = "⚠️ Kích hoạt tài khoản thất bại: " + (initRes.exceptionOrNull()?.message ?: "Lỗi không xác định")
+                                                    return@launch
+                                                }
                                             }
+
+                                            // 2. Gửi cấu hình Wi-Fi qua NetSDK (không trim mật khẩu Wi-Fi: khoảng trắng là ký tự hợp lệ)
+                                            apStatusMsg = "Đang gửi cấu hình Wi-Fi xuống Camera qua NetSDK..."
+                                            val wifiRes = DahuaNetSdkManager.setDeviceWifi(
+                                                ip = apCameraIp.trim(),
+                                                ssid = wifiSsid.trim(),
+                                                password = wifiPassword
+                                            )
 
                                             isApProvisioning = false
                                             if (wifiRes.isSuccess) {
