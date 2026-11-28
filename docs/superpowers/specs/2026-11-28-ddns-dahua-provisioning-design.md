@@ -135,3 +135,23 @@ Giả định phát hành bằng **file APK** (không qua Google Play). Tạo m�
 ## 7. Việc chủ app phải làm
 - Tạo OAuth client **Android** trong Google Cloud (project chứa client ID web ở trên): package `com.scanipcamera.app` + SHA-1 builder đưa ra.
 - Cung cấp một tài khoản thử trên cameratuson.com, nếu builder cần.
+
+## Phụ lục A – Kết quả thử nghiệm (2026-11-28)
+
+### A.1 Đầu ghi DHI-XVR4108 (192.168.1.252), NetSDK
+- Đăng nhập `LoginWithHighLevelSecurity` thành công.
+- **Cả hai cách đều chạy:**
+  - `GetNewDevConfig(handle, "DDNS", -1, char[64K], ...)` trả JSON `{"params":{"table":[...]}}`. Mỗi phần tử có `Address, DefaultHostName{Enable,HostName}, EmailAddress, Enable, HostName, KeepAlive, Name, Password, Port, Protocol, UserName`.
+  - `GetDevConfig(SDK_DEV_MULTI_DDNS=12, SDKDEV_MULTI_DDNS_CFG)` trả 4 mục (`szServerType`, `szServerIp`, `dwServerPort`, `szDomainName`, `szUserName`, `szUserPsw`, `bEnable`, `dwAlivePeriod`=300 giây).
+- Đầu ghi có **4 kiểu cố định** (không thêm/xoá được mục): `Private DDNS` (Dahua, www.dahuaddns.com:12366), `Dyndns DDNS`, `NO-IP DDNS`, `CN99 DDNS`. **Ba kiểu sau cho sửa Address (máy chủ) và Port.** Có thể bật nhiều mục cùng lúc.
+- Đầu ghi này **đang dùng thật hệ thống DDNS của chủ app**:
+  - `Dyndns DDNS`: Address=`cameratrungthuc.com`:80, HostName=`backhoahuong`, UserName=`backhoahuong`, **bật**.
+  - `NO-IP DDNS`: Address=`cameratuson.com`:80, HostName=`thangbeo1`, tắt.
+  - `CN99 DDNS`: Address=`cameratuson.com`:80, HostName=`thangbeo3`, **bật**.
+  - Kết luận: cách cài thông dụng hiện nay là Address = **tên miền gốc**, HostName = **prefix** (không phải tên đầy đủ), UserName = ddns_username.
+- `http://cameratuson.com/nic/update` và `http://cameratrungthuc.com/nic/update` đều trả `badauth` (401), tức là tên miền gốc cũng là điểm nhận cập nhật kiểu DynDNS2.
+- `GET /api/public/lookup?domain=<fqdn>` (không cần đăng nhập) trả `{"domain","status","minutes_since_update"}`. `backhoahuong.cameratrungthuc.com` đang **offline, 1487 phút chưa cập nhật**, nên cách HostName=prefix **chưa được chứng minh là chạy**; cần xem mã máy chủ hoặc `/configs`.
+
+### A.2 API máy chủ
+- Đăng nhập `POST /api/auth/login` với tài khoản thử chủ app đưa: **401 "Tên đăng nhập hoặc mật khẩu không chính xác"** (thử cả email và phần trước @). Dạng lỗi: `{"detail": "<chuỗi tiếng Việt>"}`.
+- Chưa xem được dạng phản hồi khi đăng nhập thành công, `/configs`, `/check-ports-batch`. **Đang chờ chủ app** (tài khoản có mật khẩu riêng cho trang DDNS, hoặc quyền SSH vào 192.168.1.50 để đọc mã).
