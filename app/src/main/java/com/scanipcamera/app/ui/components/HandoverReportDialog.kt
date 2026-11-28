@@ -49,6 +49,8 @@ fun HandoverReportDialog(
     defaultCompanyName: String = "ĐƠN VỊ THI CÔNG CAMERA",
     defaultTechnicianName: String = "Kỹ thuật viên",
     defaultTechnicianPhone: String = "",
+    defaultHandoverUser: String = "admin",
+    defaultHandoverPassword: String = "",
     onDismiss: () -> Unit,
     onSaveProject: (SiteProject) -> Unit
 ) {
@@ -78,30 +80,42 @@ fun HandoverReportDialog(
 
     // Selected cameras mapping & custom fields
     // Key: device.id, Value: Pair(isSelected, CameraDevice with custom location and pass)
+    val handoverUserDefault = defaultHandoverUser.ifBlank { "admin" }
+    val hasSavedDevices = initialProject != null && initialProject.devices.isNotEmpty()
     val deviceConfigs = remember {
         mutableStateMapOf<String, CameraDevice>().apply {
-            if (initialProject != null && initialProject.devices.isNotEmpty()) {
-                initialProject.devices.forEach { dev -> put(dev.id, dev) }
-            } else {
-                devices.forEachIndexed { idx, dev ->
-                    val defaultLoc = when (idx) {
-                        0 -> "Cổng chính"
-                        1 -> "Sân trước"
-                        2 -> "Phòng khách"
-                        3 -> "Hành lang"
-                        4 -> "Sân sau"
-                        else -> "Vị trí ${idx + 1}"
-                    }
-                    put(dev.id, dev.copy(installLocation = defaultLoc, handoverUser = "admin", handoverPass = "admin123"))
+            if (hasSavedDevices) {
+                initialProject?.devices?.forEach { dev -> put(dev.id, dev) }
+            }
+            // Thêm các camera vừa quét được (chưa có trong dự án) để có thể bổ sung khi chỉnh sửa
+            devices.forEachIndexed { idx, dev ->
+                if (containsKey(dev.id)) return@forEachIndexed
+                val defaultLoc = when (idx) {
+                    0 -> "Cổng chính"
+                    1 -> "Sân trước"
+                    2 -> "Phòng khách"
+                    3 -> "Hành lang"
+                    4 -> "Sân sau"
+                    else -> "Vị trí ${idx + 1}"
                 }
+                put(
+                    dev.id,
+                    dev.copy(
+                        installLocation = dev.installLocation.ifBlank { defaultLoc },
+                        handoverUser = handoverUserDefault,
+                        handoverPass = defaultHandoverPassword.ifBlank { dev.handoverPass }
+                    )
+                )
             }
         }
     }
 
     val selectedDeviceIds = remember {
         mutableStateMapOf<String, Boolean>().apply {
-            if (initialProject != null && initialProject.devices.isNotEmpty()) {
-                initialProject.devices.forEach { dev -> put(dev.id, true) }
+            if (hasSavedDevices) {
+                initialProject?.devices?.forEach { dev -> put(dev.id, true) }
+                // Camera mới quét: mặc định không chọn khi chỉnh sửa dự án cũ
+                devices.forEach { dev -> if (!containsKey(dev.id)) put(dev.id, false) }
             } else {
                 devices.forEach { dev -> put(dev.id, true) }
             }

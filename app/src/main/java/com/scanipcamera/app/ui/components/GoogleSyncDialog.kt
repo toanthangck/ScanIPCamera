@@ -52,7 +52,7 @@ fun GoogleSyncDialog(
     val context = LocalContext.current
     var showEditAccount by remember { mutableStateOf(false) }
     var emailInput by remember { mutableStateOf(user.email) }
-    var nameInput by remember { mutableStateOf(user.displayName) }
+    var nameInput by remember { mutableStateOf(if (user.isLoggedIn) user.displayName else "") }
 
     var companyInput by remember { mutableStateOf(user.companyName) }
     var techNameInput by remember { mutableStateOf(user.technicianName) }

@@ -286,8 +286,12 @@ ${if (appList.isNotBlank()) "📱 Ứng dụng xem trên điện thoại: $appLi
     /**
      * Prints the HTML report via Android PrintManager.
      */
+    // Giữ tham chiếu WebView cho tới khi giao PrintDocumentAdapter cho PrintManager (tránh bị GC trước onPageFinished)
+    private var printWebView: WebView? = null
+
     fun printReport(context: Context, project: SiteProject) {
         val webView = WebView(context)
+        printWebView = webView
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
@@ -298,6 +302,7 @@ ${if (appList.isNotBlank()) "📱 Ứng dụng xem trên điện thoại: $appLi
                     .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                     .build()
                 printManager?.print("Biên bản bàn giao - ${project.siteName}", printAdapter, printAttributes)
+                if (printWebView === webView) printWebView = null
             }
         }
         val htmlContent = generateHtmlReport(project)
