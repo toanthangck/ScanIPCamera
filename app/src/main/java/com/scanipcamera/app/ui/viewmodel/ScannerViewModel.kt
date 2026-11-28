@@ -223,6 +223,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _activatingDevice.value != null ||
             _editingDevice.value != null ||
             _rebootingDevice.value != null ||
+            _ddnsDevice.value != null ||
             _liveViewDevice.value != null ||
             _playbackDevice.value != null ||
             _showBatchActivationDialog.value ||
@@ -417,6 +418,179 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeWanPortDialog() {
         _wanPortDevice.value = null
+    }
+
+
+    // ------------------------------------------------------------ DDNS (cameratuson.com)
+
+    private val ddnsSession by lazy { (getApplication<Application>() as com.scanipcamera.app.ScanCamApp).ddnsSession }
+    private val ddnsProvisioner by lazy {
+        com.scanipcamera.app.data.ddns.DdnsProvisioner(
+            com.scanipcamera.app.data.ddns.SessionDdnsBackend(ddnsSession),
+            com.scanipcamera.app.data.ddns.NetSdkDvrPort
+        )
+    }
+    val ddnsAccount: StateFlow<com.scanipcamera.app.data.ddns.StoredSession?> get() = ddnsSession.account
+
+    private val _showDdnsLogin = MutableStateFlow(false)
+    val showDdnsLogin: StateFlow<Boolean> = _showDdnsLogin.asStateFlow()
+    private val _ddnsLoginBusy = MutableStateFlow(false)
+    val ddnsLoginBusy: StateFlow<Boolean> = _ddnsLoginBusy.asStateFlow()
+    private val _ddnsLoginError = MutableStateFlow<String?>(null)
+    val ddnsLoginError: StateFlow<String?> = _ddnsLoginError.asStateFlow()
+    private val _ddnsTwoFaTicket = MutableStateFlow<String?>(null)
+    val ddnsNeedTwoFa: StateFlow<Boolean> = _ddnsTwoFaTicket.map { it != null }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    private var ddnsPendingDevice: CameraDevice? = null
+
+    private val _ddnsDevice = MutableStateFlow<CameraDevice?>(null)
+    val ddnsDevice: StateFlow<CameraDevice?> = _ddnsDevice.asStateFlow()
+    private val _ddnsInspecting = MutableStateFlow(false)
+    val ddnsInspecting: StateFlow<Boolean> = _ddnsInspecting.asStateFlow()
+    private val _ddnsInspect = MutableStateFlow<com.scanipcamera.app.data.ddns.InspectResult?>(null)
+    val ddnsInspect: StateFlow<com.scanipcamera.app.data.ddns.InspectResult?> = _ddnsInspect.asStateFlow()
+    private val _ddnsSteps = MutableStateFlow<List<com.scanipcamera.app.data.ddns.ProvisionStep>>(emptyList())
+    val ddnsSteps: StateFlow<List<com.scanipcamera.app.data.ddns.ProvisionStep>> = _ddnsSteps.asStateFlow()
+    private val _ddnsRunning = MutableStateFlow(false)
+    val ddnsRunning: StateFlow<Boolean> = _ddnsRunning.asStateFlow()
+    private var ddnsTarget: com.scanipcamera.app.data.ddns.DvrTarget? = null
+    private var ddnsLastPlan: com.scanipcamera.app.data.ddns.ProvisionPlan? = null
+
+    /** Tài khoản/mật khẩu đầu ghi mặc định: đầu ghi dùng mật khẩu NVR nếu có, còn lại dùng mật khẩu camera. */
+    fun ddnsDefaultCredentials(d: CameraDevice): Pair<String, String> {
+        val u = googleUser.value
+        val isRecorder = d.category == com.scanipcamera.app.data.model.DeviceCategory.NVR || d.category == com.scanipcamera.app.data.model.DeviceCategory.DVR
+        val pass = if (isRecorder && u.defaultNvrPassword.isNotBlank()) u.defaultNvrPassword else u.defaultCameraPassword
+        return u.defaultUsername.ifBlank { "admin" } to pass
+    }
+
+    /** Dự án gần nhất có chứa thiết bị này (để gợi ý tên khách / SĐT / tên miền). */
+    fun ddnsProjectFor(d: CameraDevice): SiteProject? = _siteProjects.value
+        .filter { p -> p.devices.any { (d.macAddress.isNotBlank() && it.macAddress.equals(d.macAddress, true)) || it.ipv4Address == d.ipv4Address } }
+        .maxByOrNull { it.createdAt }
+
+    fun openDdnsSetup(d: CameraDevice) {
+        if (ddnsSession.account.value == null) {
+            ddnsPendingDevice = d
+            openDdnsLogin()
+            return
+        }
+        _ddnsDevice.value = d
+        _ddnsSteps.value = emptyList()
+        _ddnsInspect.value = null
+        val (u, p) = ddnsDefaultCredentials(d)
+        inspectDdns(u, p)
+    }
+
+    fun closeDdnsSetup() {
+        if (_ddnsRunning.value) return
+        _ddnsDevice.value = null
+        _ddnsInspect.value = null
+        _ddnsSteps.value = emptyList()
+        ddnsTarget = null
+        ddnsLastPlan = null
+    }
+
+    fun inspectDdns(user: String, pass: String) {
+        val d = _ddnsDevice.value ?: return
+        val t = com.scanipcamera.app.data.ddns.DvrTarget(
+            ip = d.ipv4Address, sdkPort = if (d.sdkPort > 0) d.sdkPort else 37777, httpPort = d.httpPort, rtspPort = d.rtspPort,
+            user = user.trim(), pass = pass, model = d.model, serial = d.serialNumber, mac = d.macAddress
+        )
+        ddnsTarget = t
+        viewModelScope.launch {
+            _ddnsInspecting.value = true
+            try {
+                val r = busy { ddnsProvisioner.inspect(t) }
+                _ddnsInspect.value = r
+                if (ddnsSession.account.value == null) { // phiên hết hạn trong lúc kiểm tra
+                    ddnsPendingDevice = d
+                    openDdnsLogin()
+                }
+            } finally {
+                _ddnsInspecting.value = false
+            }
+        }
+    }
+
+    fun startDdnsProvision(plan: com.scanipcamera.app.data.ddns.ProvisionPlan) {
+        val t = ddnsTarget ?: return
+        if (_ddnsRunning.value) return
+        ddnsLastPlan = plan
+        viewModelScope.launch {
+            _ddnsRunning.value = true
+            _ddnsSteps.value = emptyList()
+            try {
+                busy {
+                    ddnsProvisioner.provision(t, plan).collect { step -> _ddnsSteps.value = _ddnsSteps.value + step }
+                }
+            } finally {
+                _ddnsRunning.value = false
+            }
+        }
+    }
+
+    fun retryDdnsWrite() {
+        val failed = _ddnsSteps.value.lastOrNull() as? com.scanipcamera.app.data.ddns.ProvisionStep.Failed ?: return
+        val created = failed.created ?: return
+        val base = ddnsLastPlan ?: com.scanipcamera.app.data.ddns.ProvisionPlan(created.prefix, 0, null, null)
+        startDdnsProvision(base.copy(reuse = created))
+    }
+
+    fun openDdnsLogin() {
+        _ddnsLoginError.value = null
+        _ddnsTwoFaTicket.value = null
+        _showDdnsLogin.value = true
+    }
+
+    fun closeDdnsLogin() {
+        _showDdnsLogin.value = false
+        _ddnsTwoFaTicket.value = null
+        ddnsPendingDevice = null
+    }
+
+    fun loginDdnsPassword(username: String, password: String) = ddnsLogin { ddnsSession.loginPassword(username, password) }
+
+    fun loginDdnsTwoFa(code: String) {
+        val ticket = _ddnsTwoFaTicket.value ?: return
+        ddnsLogin { ddnsSession.loginTwoFa(ticket, code) }
+    }
+
+    fun loginDdnsGoogle(activity: android.app.Activity) {
+        viewModelScope.launch {
+            _ddnsLoginError.value = null
+            val token = com.scanipcamera.app.data.ddns.GoogleIdTokenHelper.getIdToken(activity)
+            token.onSuccess { idToken -> ddnsLogin { ddnsSession.loginGoogle(idToken) } }
+                .onFailure { _ddnsLoginError.value = it.message }
+        }
+    }
+
+    fun logoutDdns() {
+        viewModelScope.launch {
+            ddnsSession.logout()
+            _userMessage.value = "Đã đăng xuất tài khoản CameraTuSon"
+        }
+    }
+
+    private fun ddnsLogin(block: suspend () -> com.scanipcamera.app.data.ddns.LoginOutcome) {
+        viewModelScope.launch {
+            _ddnsLoginBusy.value = true
+            _ddnsLoginError.value = null
+            try {
+                when (val r = block()) {
+                    is com.scanipcamera.app.data.ddns.LoginOutcome.NeedTwoFa -> _ddnsTwoFaTicket.value = r.ticket
+                    is com.scanipcamera.app.data.ddns.LoginOutcome.Success -> {
+                        _showDdnsLogin.value = false
+                        _ddnsTwoFaTicket.value = null
+                        _userMessage.value = "Đã đăng nhập CameraTuSon: ${ddnsSession.account.value?.displayName ?: r.user.username}"
+                        ddnsPendingDevice?.let { ddnsPendingDevice = null; openDdnsSetup(it) }
+                    }
+                }
+            } catch (e: Exception) {
+                _ddnsLoginError.value = e.message ?: "Đăng nhập thất bại"
+            } finally {
+                _ddnsLoginBusy.value = false
+            }
+        }
     }
 
     fun openRebootDialog(device: CameraDevice) {

@@ -63,6 +63,16 @@ fun ScannerScreen(
     val diagnosticDevice by viewModel.diagnosticDevice.collectAsState()
     val wanPortDevice by viewModel.wanPortDevice.collectAsState()
     val rebootingDevice by viewModel.rebootingDevice.collectAsState()
+    val ddnsAccount by viewModel.ddnsAccount.collectAsState()
+    val showDdnsLogin by viewModel.showDdnsLogin.collectAsState()
+    val ddnsLoginBusy by viewModel.ddnsLoginBusy.collectAsState()
+    val ddnsLoginError by viewModel.ddnsLoginError.collectAsState()
+    val ddnsNeedTwoFa by viewModel.ddnsNeedTwoFa.collectAsState()
+    val ddnsDevice by viewModel.ddnsDevice.collectAsState()
+    val ddnsInspecting by viewModel.ddnsInspecting.collectAsState()
+    val ddnsInspect by viewModel.ddnsInspect.collectAsState()
+    val ddnsSteps by viewModel.ddnsSteps.collectAsState()
+    val ddnsRunning by viewModel.ddnsRunning.collectAsState()
     val userMessage by viewModel.userMessage.collectAsState()
     val conflictingIps by viewModel.conflictingIps.collectAsState()
     val siteProjects by viewModel.siteProjects.collectAsState()
@@ -874,7 +884,10 @@ fun ScannerScreen(
                                 onDiagnosticClick = { viewModel.openDiagnosticDialog(device) },
                                 onWanPortClick = { viewModel.openWanPortDialog(device) },
                                 onRebootClick = { viewModel.openRebootDialog(device) },
-                                onTimeSyncClick = { viewModel.openTimeSyncDialog(device) }
+                                onTimeSyncClick = { viewModel.openTimeSyncDialog(device) },
+                                onDdnsClick = if (device.brand == com.scanipcamera.app.data.model.DeviceBrand.DAHUA) {
+                                    { viewModel.openDdnsSetup(device) }
+                                } else null
                             )
                         }
                     }
@@ -1120,7 +1133,48 @@ fun ScannerScreen(
                 },
                 onUpdateDefaultCredentials = { u, camP, nvrP ->
                     viewModel.updateDefaultCredentials(u, camP, nvrP)
-                }
+                },
+                ddnsAccount = ddnsAccount,
+                onDdnsLogin = { viewModel.openDdnsLogin() },
+                onDdnsLogout = { viewModel.logoutDdns() }
+            )
+        }
+
+        // DDNS: đăng nhập tài khoản CameraTuSon
+        if (showDdnsLogin) {
+            val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+            CamDdnsLoginDialog(
+                busy = ddnsLoginBusy,
+                error = ddnsLoginError,
+                needTwoFa = ddnsNeedTwoFa,
+                onGoogle = { activity?.let { viewModel.loginDdnsGoogle(it) } },
+                onPassword = { u, p -> viewModel.loginDdnsPassword(u, p) },
+                onTwoFa = { code -> viewModel.loginDdnsTwoFa(code) },
+                onDismiss = { viewModel.closeDdnsLogin() }
+            )
+        }
+
+        // DDNS: cài DDNS cho đầu ghi Dahua
+        ddnsDevice?.let { dev ->
+            val creds = remember(dev.id) { viewModel.ddnsDefaultCredentials(dev) }
+            val project = remember(dev.id) { viewModel.ddnsProjectFor(dev) }
+            DdnsSetupDialog(
+                device = dev,
+                dvrUser = creds.first,
+                dvrPass = creds.second,
+                inspecting = ddnsInspecting,
+                inspect = ddnsInspect,
+                steps = ddnsSteps,
+                running = ddnsRunning,
+                suggestedPrefix = remember(dev.id) {
+                    com.scanipcamera.app.data.ddns.DdnsNaming.suggestPrefix(project?.customerName, project?.siteName, dev.model, dev.serialNumber)
+                },
+                suggestedCustomer = project?.customerName.orEmpty(),
+                suggestedPhone = project?.customerPhone.orEmpty(),
+                onReinspect = { u, p -> viewModel.inspectDdns(u, p) },
+                onStart = { plan -> viewModel.startDdnsProvision(plan) },
+                onRetryWrite = { viewModel.retryDdnsWrite() },
+                onDismiss = { viewModel.closeDdnsSetup() }
             )
         }
 

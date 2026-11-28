@@ -60,6 +60,7 @@ fun DeviceCard(
     onWanPortClick: () -> Unit,
     onRebootClick: () -> Unit,
     onTimeSyncClick: () -> Unit,
+    onDdnsClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -659,6 +660,16 @@ fun DeviceCard(
                                         onWanPortClick()
                                     }
                                 )
+                                if (onDdnsClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Cài DDNS (CameraTuSon)", style = MaterialTheme.typography.bodyMedium) },
+                                        leadingIcon = { Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            showMenu = false
+                                            onDdnsClick()
+                                        }
+                                    )
+                                }
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Khởi động lại (Reboot)", style = MaterialTheme.typography.bodyMedium, color = colorScheme.error) },

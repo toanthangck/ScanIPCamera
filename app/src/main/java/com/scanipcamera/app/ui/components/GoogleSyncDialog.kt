@@ -47,7 +47,10 @@ fun GoogleSyncDialog(
     onRestoreFromJson: (String) -> Unit,
     onExportBackup: () -> Unit,
     onUpdateTechnicianProfile: (name: String, phone: String, company: String) -> Unit = { _, _, _ -> },
-    onUpdateDefaultCredentials: (user: String, camPass: String, nvrPass: String) -> Unit = { _, _, _ -> }
+    onUpdateDefaultCredentials: (user: String, camPass: String, nvrPass: String) -> Unit = { _, _, _ -> },
+    ddnsAccount: com.scanipcamera.app.data.ddns.StoredSession? = null,
+    onDdnsLogin: () -> Unit = {},
+    onDdnsLogout: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showEditAccount by remember { mutableStateOf(false) }
@@ -174,6 +177,8 @@ fun GoogleSyncDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    CamDdnsAccountCard(account = ddnsAccount, onLogin = onDdnsLogin, onLogout = onDdnsLogout)
+
                     // Google Account Profile Card
                     Card(
                         modifier = Modifier.fillMaxWidth(),
