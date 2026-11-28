@@ -3,6 +3,7 @@ package com.scanipcamera.app.data.scanner
 import android.util.Log
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceBrand
+import com.scanipcamera.app.data.model.DeviceCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
@@ -57,6 +58,7 @@ object DeviceDeepProbe {
         // 4. Try Hikvision ISAPI (Port 80 or 8080)
         val hikHttpDevice = probeHikvisionHttp(ip, knownPorts)
         if (hikHttpDevice != null && (hikHttpDevice.macAddress.isNotBlank() || hikHttpDevice.serialNumber.isNotBlank())) {
+            // Merge with any UDP fields found
             return@withContext mergeDevices(hikDevice, hikHttpDevice)
         }
 
@@ -97,7 +99,7 @@ object DeviceDeepProbe {
             val packet = DatagramPacket(buf, buf.size)
             socket.receive(packet)
 
-            val resp = String(packet.data, 0, packet.length, Charsets.UTF_8)
+            val resp = DahuaDiscoveryScanner.decodePacketPayload(packet.data, packet.offset, packet.length)
             val scanner = DahuaDiscoveryScanner()
             return scanner.parseDahuaPacket(resp, ip)
         } catch (ignored: Exception) {
@@ -140,12 +142,13 @@ object DeviceDeepProbe {
      * Query Dahua HTTP magicBox & netApp endpoints.
      */
     private fun probeDahuaHttp(ip: String, candidatePorts: List<Int> = emptyList()): CameraDevice? {
-        val ports = (candidatePorts + listOf(80, 81, 88, 8080, 8081, 8888)).distinct()
+        val ports = (candidatePorts.filter { it != 8000 && it != 37777 && it != 34567 && it != 554 } + listOf(80, 81, 88, 8080, 8081, 8888)).distinct()
         for (port in ports) {
+            var conn: HttpURLConnection? = null
             try {
                 // 1. Get System Info (Model & Serial)
                 val sysInfoUrl = URL("http://$ip:$port/cgi-bin/magicBox.cgi?action=getSystemInfo")
-                val conn = (sysInfoUrl.openConnection() as HttpURLConnection).apply {
+                conn = (sysInfoUrl.openConnection() as HttpURLConnection).apply {
                     connectTimeout = TIMEOUT_MS
                     readTimeout = TIMEOUT_MS
                     requestMethod = "GET"
@@ -177,9 +180,10 @@ object DeviceDeepProbe {
 
                 // 2. Get Net Interface (MAC)
                 var mac = ""
+                var netConn: HttpURLConnection? = null
                 try {
                     val netUrl = URL("http://$ip:$port/cgi-bin/netApp.cgi?action=getNetInterface")
-                    val netConn = (netUrl.openConnection() as HttpURLConnection).apply {
+                    netConn = (netUrl.openConnection() as HttpURLConnection).apply {
                         connectTimeout = TIMEOUT_MS
                         readTimeout = TIMEOUT_MS
                         requestMethod = "GET"
@@ -189,13 +193,18 @@ object DeviceDeepProbe {
                         val macRegex = "([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})".toRegex()
                         mac = macRegex.find(body)?.value?.uppercase()?.replace("-", ":") ?: ""
                     }
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                } finally {
+                    closeQuietly(netConn)
+                }
 
                 if (mac.isBlank()) {
                     mac = SubnetIpScanner.getMacFromArp(ip)
                 }
 
-                if (serial.isNotBlank() || mac.isNotBlank() || model.isNotBlank()) {
+                // Chỉ nhận là Dahua khi chính endpoint Dahua trả về serial/model;
+                // MAC lấy từ ARP không chứng minh được thiết bị là Dahua.
+                if (serial.isNotBlank() || model.isNotBlank()) {
                     var brand = DeviceBrand.fromModelOrVendor("$model $serial $mac")
                     if (brand == DeviceBrand.UNKNOWN) {
                         brand = DeviceBrand.fromMacAddress(mac)
@@ -222,7 +231,10 @@ object DeviceDeepProbe {
                         rawProtocol = "DHIP/HTTP"
                     )
                 }
-            } catch (ignored: Exception) {}
+            } catch (ignored: Exception) {
+            } finally {
+                closeQuietly(conn)
+            }
         }
         return null
     }
@@ -231,11 +243,12 @@ object DeviceDeepProbe {
      * Query Hikvision ISAPI deviceInfo endpoint.
      */
     private fun probeHikvisionHttp(ip: String, candidatePorts: List<Int> = emptyList()): CameraDevice? {
-        val ports = (candidatePorts + listOf(80, 81, 88, 8080, 8081, 8888)).distinct()
+        val ports = (candidatePorts.filter { it != 8000 && it != 37777 && it != 34567 && it != 554 } + listOf(80, 81, 88, 8080, 8081, 8888)).distinct()
         for (port in ports) {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("http://$ip:$port/ISAPI/System/deviceInfo")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                conn = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = TIMEOUT_MS
                     readTimeout = TIMEOUT_MS
                     requestMethod = "GET"
@@ -268,7 +281,10 @@ object DeviceDeepProbe {
                         )
                     }
                 }
-            } catch (ignored: Exception) {}
+            } catch (ignored: Exception) {
+            } finally {
+                closeQuietly(conn)
+            }
         }
         return null
     }
@@ -277,9 +293,10 @@ object DeviceDeepProbe {
      * Query ONVIF SOAP GetDeviceInformation.
      */
     private fun probeOnvifSoap(ip: String, port: Int): CameraDevice? {
+        var conn: HttpURLConnection? = null
         try {
             val url = URL("http://$ip:$port/onvif/device_service")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
                 requestMethod = "POST"
@@ -318,6 +335,12 @@ object DeviceDeepProbe {
                 if (serial.isNotBlank() || mac.isNotBlank()) {
                     val brand = DeviceBrand.fromModelOrVendor("$model $serial")
                     val (cat, ch) = CameraDevice.detectCategoryAndChannels(model, serial)
+                    val sdkP = when {
+                        brand == DeviceBrand.HIKVISION || brand == DeviceBrand.EZVIZ -> 8000
+                        brand == DeviceBrand.DAHUA || brand == DeviceBrand.IMOU || brand == DeviceBrand.KBVISION -> 37777
+                        brand == DeviceBrand.XIONGMAI -> 34567
+                        else -> 0
+                    }
                     return CameraDevice(
                         id = if (mac.isNotBlank()) mac else (if (serial.isNotBlank()) serial else ip),
                         brand = brand,
@@ -328,13 +351,22 @@ object DeviceDeepProbe {
                         macAddress = mac,
                         ipv4Address = ip,
                         httpPort = port,
-                        sdkPort = if (brand == DeviceBrand.DAHUA) 37777 else 8000,
+                        sdkPort = sdkP,
                         rawProtocol = "ONVIF/SOAP"
                     )
                 }
             }
-        } catch (ignored: Exception) {}
+        } catch (ignored: Exception) {
+        } finally {
+            closeQuietly(conn)
+        }
         return null
+    }
+
+    private fun closeQuietly(conn: HttpURLConnection?) {
+        if (conn == null) return
+        try { conn.errorStream?.close() } catch (_: Exception) {}
+        try { conn.disconnect() } catch (_: Exception) {}
     }
 
     private fun parseSadpXml(xml: String, fallbackIp: String): CameraDevice? {
@@ -351,11 +383,13 @@ object DeviceDeepProbe {
             var ipv4Address = fallbackIp
             var ipv4SubnetMask = "255.255.255.0"
             var ipv4Gateway = ""
-            var ipv4Port = 8000
+            var commandPort = 8000
             var httpPort = 80
             var mac = ""
             var softwareVersion = ""
-            var isActivated = if (fallbackIp == "192.168.1.64") false else true
+            var isActivated = true
+            var digitalChannels = 0
+            var analogChannels = 0
 
             while (eventType != XmlPullParser.END_DOCUMENT) {
                 when (eventType) {
@@ -369,11 +403,19 @@ object DeviceDeepProbe {
                                 "ipv4address" -> ipv4Address = text
                                 "ipv4subnetmask" -> ipv4SubnetMask = text
                                 "ipv4gateway" -> ipv4Gateway = text
-                                "ipv4port" -> ipv4Port = text.toIntOrNull() ?: 8000
-                                "httpport" -> httpPort = text.toIntOrNull() ?: 80
+                                "commandport", "ipv4port", "sdkport", "port" -> {
+                                    val p = text.toIntOrNull()
+                                    if (p != null && p > 0) commandPort = p
+                                }
+                                "httpport", "webport", "web" -> {
+                                    val p = text.toIntOrNull()
+                                    if (p != null && p > 0) httpPort = p
+                                }
                                 "mac" -> mac = text.uppercase().replace("-", ":")
                                 "softwareversion" -> softwareVersion = text
                                 "activated" -> isActivated = text.equals("true", ignoreCase = true)
+                                "digitalchannelnum" -> digitalChannels = text.toIntOrNull() ?: 0
+                                "analogchannelnum" -> analogChannels = text.toIntOrNull() ?: 0
                             }
                         }
                     }
@@ -383,12 +425,28 @@ object DeviceDeepProbe {
 
             if (deviceSn.isBlank() && mac.isBlank()) return null
 
-            val brand = DeviceBrand.fromModelOrVendor("$deviceDescription $deviceSn")
-            val (category, channels) = CameraDevice.detectCategoryAndChannels(deviceDescription, deviceSn)
+            val detectedBrand = DeviceBrand.fromModelOrVendor("$deviceDescription $deviceSn")
+            val brand = when {
+                detectedBrand != DeviceBrand.UNKNOWN -> detectedBrand
+                deviceDescription.contains("EZVIZ", ignoreCase = true) || deviceSn.contains("EZVIZ", ignoreCase = true) -> DeviceBrand.EZVIZ
+                else -> DeviceBrand.HIKVISION
+            }
+
+            var (category, channels) = CameraDevice.detectCategoryAndChannels(deviceDescription, deviceSn)
+            val totalChannels = digitalChannels + analogChannels
+            if (totalChannels > 0) {
+                channels = totalChannels
+                if (channels > 1 && category == DeviceCategory.CAMERA) {
+                    category = if (analogChannels > 0) DeviceCategory.DVR else DeviceCategory.NVR
+                }
+            }
+
+            val finalSdkPort = if (commandPort > 0) commandPort else 8000
+            val finalHttpPort = if (httpPort > 0 && httpPort != finalSdkPort && httpPort != 37777 && httpPort != 34567) httpPort else 80
 
             return CameraDevice(
                 id = if (mac.isNotBlank()) mac else (if (deviceSn.isNotBlank()) deviceSn else ipv4Address),
-                brand = if (brand == DeviceBrand.UNKNOWN) DeviceBrand.HIKVISION else brand,
+                brand = brand,
                 category = category,
                 channelCount = channels,
                 model = if (deviceDescription.isNotBlank()) deviceDescription else "Hikvision Device",
@@ -397,11 +455,12 @@ object DeviceDeepProbe {
                 ipv4Address = ipv4Address,
                 ipv4SubnetMask = ipv4SubnetMask,
                 ipv4Gateway = ipv4Gateway,
-                httpPort = httpPort,
-                sdkPort = ipv4Port,
+                httpPort = finalHttpPort,
+                sdkPort = finalSdkPort,
                 firmwareVersion = softwareVersion,
                 rawProtocol = "SADP",
-                isActivated = isActivated
+                isActivated = isActivated,
+                verifiedOpenPorts = setOfNotNull(finalHttpPort, finalSdkPort, 554)
             )
         } catch (e: Exception) {
             return null
@@ -416,7 +475,15 @@ object DeviceDeepProbe {
         val serial = if (primary.serialNumber.isNotBlank()) primary.serialNumber else secondary.serialNumber
         val model = if (primary.model != "Dahua Device" && primary.model.isNotBlank()) primary.model else secondary.model
 
-        val mergedActivated = if (!primary.isActivated || !secondary.isActivated) false else true
+        val isAuthoritativePrimary = primary.rawProtocol in setOf("SADP", "DHIP", "DHIP/NETSDK")
+        val isAuthoritativeSecondary = secondary.rawProtocol in setOf("SADP", "DHIP", "DHIP/NETSDK")
+        val mergedActivated = when {
+            isAuthoritativePrimary && isAuthoritativeSecondary -> primary.isActivated && secondary.isActivated
+            isAuthoritativePrimary && !isAuthoritativeSecondary -> primary.isActivated
+            !isAuthoritativePrimary && isAuthoritativeSecondary -> secondary.isActivated
+            !primary.isActivated || !secondary.isActivated -> false
+            else -> true
+        }
         return primary.copy(
             id = if (mac.isNotBlank()) mac else (if (serial.isNotBlank()) serial else primary.ipv4Address),
             macAddress = mac,

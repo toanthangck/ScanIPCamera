@@ -45,6 +45,18 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
         }
 
         /**
+         * Giải mã payload của gói tin Dahua: bỏ qua header nhị phân DHIP 32 byte nếu có
+         * (header chứa các trường độ dài có thể trùng byte '{' làm lệch vị trí JSON).
+         */
+        fun decodePacketPayload(data: ByteArray, offset: Int, length: Int): String {
+            val hasDhipHeader = length > 32 &&
+                data[offset + 4] == 'D'.code.toByte() && data[offset + 5] == 'H'.code.toByte() &&
+                data[offset + 6] == 'I'.code.toByte() && data[offset + 7] == 'P'.code.toByte()
+            val skip = if (hasDhipHeader) 32 else 0
+            return String(data, offset + skip, length - skip, Charsets.UTF_8)
+        }
+
+        /**
          * Recursively searches for the first non-blank value matching any of the given keys in a JSONObject.
          */
         fun findValueInJson(obj: Any?, vararg keys: String): String {
@@ -200,7 +212,7 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
                 val packet = DatagramPacket(receiveBuffer, receiveBuffer.size)
                 try {
                     socket.receive(packet)
-                    val responseStr = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    val responseStr = decodePacketPayload(packet.data, packet.offset, packet.length)
                     val hostIp = packet.address?.hostAddress ?: ""
                     val device = parseDahuaPacket(responseStr, hostIp)
                     if (device != null) {
@@ -277,15 +289,19 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val dhcpVal = findValueInJson(root, "dhcp", "DHCP")
             val isDhcp = (dhcpVal.equals("true", ignoreCase = true) || dhcpVal == "1")
 
-            // Parse initialization/activation status from Dahua ConfigTool protocol:
-            // "Init": 1 = Uninitialized (factory default), 2 = Initialized
-            val initVal = findValueInJson(root, "Init", "InitStatus", "byInitStatus", "init", "initStatus")
+            // Trạng thái kích hoạt: chỉ dựa vào 2 bit thấp của trường Init/InitStatus
+            // (1 = chưa khởi tạo, 2 = đã khởi tạo, 0 = đời cũ). Xem DahuaNetSdkManager.isActivatedFromInitStatus.
+            // KHÔNG dùng UnLoginFuncMask: bit0 của nó là "hỗ trợ cấu hình Wi-Fi khi chưa đăng nhập",
+            // camera IMOU Wi-Fi luôn bật bit này → trước đây bị báo nhầm "chưa kích hoạt".
+            val initStatusStr = findValueInJson(root, "InitStatus", "byInitStatus", "initStatus")
+            val initStr = findValueInJson(root, "Init", "init")
             val isActivated = when {
-                initVal == "1" -> false
-                initVal == "2" -> true
-                initVal.equals("false", ignoreCase = true) -> false
-                initVal.equals("true", ignoreCase = true) -> true
-                hostIp == "192.168.1.108" -> false // Factory default uninitialized IP
+                initStatusStr.equals("false", ignoreCase = true) -> false
+                initStatusStr.equals("true", ignoreCase = true) -> true
+                initStatusStr.toIntOrNull() != null ->
+                    DahuaNetSdkManager.isActivatedFromInitStatus(initStatusStr.toInt())
+                initStr.toIntOrNull() != null ->
+                    DahuaNetSdkManager.isActivatedFromInitStatus(initStr.toInt())
                 else -> true
             }
 

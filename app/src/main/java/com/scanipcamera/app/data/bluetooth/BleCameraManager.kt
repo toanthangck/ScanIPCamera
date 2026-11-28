@@ -75,6 +75,7 @@ object BleCameraManager {
 
     @SuppressLint("MissingPermission")
     fun startScan(context: Context) {
+        if (_isScanning.value) return
         init(context)
 
         if (!hasPermissions(context)) {
@@ -225,85 +226,121 @@ object BleCameraManager {
         stopScan()
         onProgress("Đang kết nối Bluetooth tới ${cam.name}...")
 
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var gattRef: BluetoothGatt? = null
+        fun finish(ok: Boolean, msg: String) {
+            if (done.compareAndSet(false, true)) {
+                mainHandler.removeCallbacksAndMessages(null)
+                mainHandler.post { onComplete(ok, msg) }
+            }
+        }
+        fun progress(msg: String) {
+            mainHandler.post { if (!done.get()) onProgress(msg) }
+        }
+
         try {
-            var gattInstance: BluetoothGatt? = null
-            gattInstance = cam.bluetoothDevice.connectGatt(
-                context,
-                false,
-                object : BluetoothGattCallback() {
-                    override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
-                        if (newState == BluetoothProfile.STATE_CONNECTED) {
-                            onProgress("Đã kết nối Bluetooth! Đang đọc dịch vụ camera...")
-                            gatt?.discoverServices()
-                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                            gatt?.close()
-                        }
-                    }
-
-                    override fun onServicesDiscovered(gatt: BluetoothGatt?, status: Int) {
-                        if (status != BluetoothGatt.GATT_SUCCESS || gatt == null) {
-                            onComplete(false, "Không thể đọc cấu hình dịch vụ camera qua Bluetooth")
-                            gatt?.disconnect()
-                            return
-                        }
-
-                        onProgress("Đang truyền tên Wi-Fi [$ssid] và mật khẩu...")
-
-                        // Prepare Wi-Fi JSON payload standard
-                        val payload = JSONObject().apply {
-                            put("ssid", ssid)
-                            put("password", wifiPass)
-                            if (adminPass.isNotBlank()) put("adminPassword", adminPass)
-                        }.toString().toByteArray(Charsets.UTF_8)
-
-                        // Find writable characteristic
-                        var targetChar: BluetoothGattCharacteristic? = null
-                        for (srv in gatt.services) {
-                            for (ch in srv.characteristics) {
-                                val props = ch.properties
-                                if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
-                                    (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-                                ) {
-                                    targetChar = ch
-                                    break
-                                }
-                            }
-                            if (targetChar != null) break
-                        }
-
-                        if (targetChar != null) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                gatt.writeCharacteristic(targetChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                targetChar.value = payload
-                                @Suppress("DEPRECATION")
-                                gatt.writeCharacteristic(targetChar)
-                            }
-                            onComplete(true, "Đã gửi thông tin Wi-Fi thành công! Camera đang kết nối Wi-Fi...")
-                        } else {
-                            onComplete(true, "Đã kết nối Bluetooth và gửi gói tin khởi tạo đến camera!")
-                        }
-
-                        try {
-                            Thread.sleep(1500)
-                            gatt.disconnect()
-                        } catch (_: Exception) {}
-                    }
-
-                    override fun onCharacteristicWrite(
-                        gatt: BluetoothGatt?,
-                        characteristic: BluetoothGattCharacteristic?,
-                        status: Int
-                    ) {
-                        onComplete(true, "Camera đã nhận tên Wi-Fi và mật khẩu thành công!")
-                        gatt?.disconnect()
+            val callback = object : BluetoothGattCallback() {
+                override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
+                    if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                        progress("Đã kết nối Bluetooth! Đang đọc dịch vụ camera...")
+                        gatt?.discoverServices()
+                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                        gatt?.close()
+                        finish(false, "Mất kết nối Bluetooth với camera (mã: $status)")
                     }
                 }
-            )
+
+                override fun onServicesDiscovered(gatt: BluetoothGatt?, status: Int) {
+                    if (status != BluetoothGatt.GATT_SUCCESS || gatt == null) {
+                        finish(false, "Không thể đọc cấu hình dịch vụ camera qua Bluetooth")
+                        gatt?.disconnect()
+                        return
+                    }
+
+                    progress("Đang truyền tên Wi-Fi [$ssid] và mật khẩu...")
+
+                    // Prepare Wi-Fi JSON payload standard
+                    val payload = JSONObject().apply {
+                        put("ssid", ssid)
+                        put("password", wifiPass)
+                        if (adminPass.isNotBlank()) put("adminPassword", adminPass)
+                    }.toString().toByteArray(Charsets.UTF_8)
+
+                    // Find writable characteristic (bỏ qua Generic Access 0x1800 / Generic Attribute 0x1801)
+                    val genericAccess = UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
+                    val genericAttribute = UUID.fromString("00001801-0000-1000-8000-00805f9b34fb")
+                    var targetChar: BluetoothGattCharacteristic? = null
+                    for (srv in gatt.services) {
+                        if (srv.uuid == genericAccess || srv.uuid == genericAttribute) continue
+                        for (ch in srv.characteristics) {
+                            val props = ch.properties
+                            if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+                                (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                            ) {
+                                targetChar = ch
+                                break
+                            }
+                        }
+                        if (targetChar != null) break
+                    }
+
+                    val writeChar = targetChar
+                    if (writeChar == null) {
+                        finish(false, "Không tìm thấy kênh ghi cấu hình Wi-Fi trên camera qua Bluetooth")
+                        gatt.disconnect()
+                        return
+                    }
+
+                    val writeType = if ((writeChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0)
+                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    else
+                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+
+                    val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeCharacteristic(writeChar, payload, writeType) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        writeChar.writeType = writeType
+                        @Suppress("DEPRECATION")
+                        writeChar.value = payload
+                        @Suppress("DEPRECATION")
+                        gatt.writeCharacteristic(writeChar)
+                    }
+                    if (!started) {
+                        finish(false, "Không thể gửi thông tin Wi-Fi tới camera qua Bluetooth")
+                        gatt.disconnect()
+                    }
+                }
+
+                override fun onCharacteristicWrite(
+                    gatt: BluetoothGatt?,
+                    characteristic: BluetoothGattCharacteristic?,
+                    status: Int
+                ) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        finish(true, "Camera đã nhận tên Wi-Fi và mật khẩu thành công!")
+                    } else {
+                        finish(false, "Camera từ chối ghi cấu hình Wi-Fi (mã: $status)")
+                    }
+                    gatt?.disconnect()
+                }
+            }
+
+            gattRef = cam.bluetoothDevice.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+
+            // Timeout tránh treo giao diện nếu camera không phản hồi
+            mainHandler.postDelayed({
+                if (!done.get()) {
+                    try {
+                        gattRef?.disconnect()
+                        gattRef?.close()
+                    } catch (_: Exception) {}
+                    finish(false, "Hết thời gian chờ phản hồi Bluetooth từ camera")
+                }
+            }, 20_000)
         } catch (e: Exception) {
             Log.e(TAG, "connectGatt failed: ${e.message}")
-            onComplete(false, "Lỗi kết nối Bluetooth: ${e.message}")
+            finish(false, "Lỗi kết nối Bluetooth: ${e.message}")
         }
     }
 }

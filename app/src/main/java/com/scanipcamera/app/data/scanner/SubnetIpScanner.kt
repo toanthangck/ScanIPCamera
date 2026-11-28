@@ -120,51 +120,81 @@ class SubnetIpScanner {
 
                                 if (openPorts.isNotEmpty()) {
                                     val mac = arpMap[targetIp] ?: getMacFromArp(targetIp)
-                                    val (brand, modelName, serial) = detectBrandAndModel(targetIp, openPorts, mac)
+                                    val (detectedBrand, modelName, serial) = detectBrandAndModel(targetIp, openPorts, mac)
 
-                                    val hasServerIndicators = openPorts.contains(22) && !openPorts.contains(554) && !openPorts.contains(37777)
+                                    val hasServerIndicators = openPorts.contains(22) && !openPorts.contains(554) && !openPorts.contains(37777) && !openPorts.contains(8000)
                                     val isExplicitWebServer = modelName.contains("Server", ignoreCase = true) || modelName.contains("Máy chủ", ignoreCase = true)
+
+                                    // Fallback brand recognition directly from open proprietary ports
+                                    val brand = when {
+                                        detectedBrand != DeviceBrand.UNKNOWN -> detectedBrand
+                                        openPorts.contains(37777) -> DeviceBrand.DAHUA
+                                        openPorts.contains(8000) -> DeviceBrand.HIKVISION
+                                        openPorts.contains(34567) || openPorts.contains(8899) -> DeviceBrand.XIONGMAI
+                                        else -> DeviceBrand.UNKNOWN
+                                    }
 
                                     val isGenuineCctv = !hasServerIndicators && !isExplicitWebServer && (
                                         openPorts.contains(554) ||
                                         openPorts.contains(37777) ||
                                         openPorts.contains(34567) ||
                                         openPorts.contains(8899) ||
-                                        (brand == DeviceBrand.HIKVISION && openPorts.contains(8000) && HIKVISION_OUIS.any { mac.startsWith(it, ignoreCase = true) }) ||
-                                        (brand != DeviceBrand.UNKNOWN && mac.isNotBlank() && (openPorts.contains(80) || openPorts.contains(8000)))
+                                        openPorts.contains(8000) ||
+                                        (brand != DeviceBrand.UNKNOWN && (openPorts.contains(80) || openPorts.contains(443) || openPorts.contains(8080)))
                                     )
 
                                     if (isGenuineCctv) {
-                                        val (category, channels) = CameraDevice.detectCategoryAndChannels(modelName, "$brand $targetIp $serial")
+                                        val finalModelName = if (modelName.isBlank() || modelName == "Thiết bị mạng") {
+                                            when (brand) {
+                                                DeviceBrand.HIKVISION -> "Camera Hikvision"
+                                                DeviceBrand.EZVIZ -> "Camera EZVIZ"
+                                                DeviceBrand.DAHUA -> "Camera Dahua"
+                                                DeviceBrand.IMOU -> "Camera IMOU"
+                                                DeviceBrand.KBVISION -> "Camera KBVISION"
+                                                DeviceBrand.XIONGMAI -> "Camera Xiongmai"
+                                                else -> "Camera IP"
+                                            }
+                                        } else modelName
+
+                                        val (category, channels) = CameraDevice.detectCategoryAndChannels(finalModelName, "$brand $targetIp $serial")
                                         if (category != DeviceCategory.OTHER) {
                                             val detectedRtsp = if (openPorts.contains(554)) 554 else if (openPorts.contains(8554)) 8554 else 0
                                             val detectedSdk = when {
                                                 openPorts.contains(37777) -> 37777
-                                                openPorts.contains(8000) && brand == DeviceBrand.HIKVISION -> 8000
+                                                openPorts.contains(8000) -> 8000
                                                 openPorts.contains(34567) -> 34567
-                                                brand == DeviceBrand.DAHUA || brand == DeviceBrand.IMOU || brand == DeviceBrand.KBVISION -> if (openPorts.contains(37777)) 37777 else 0
+                                                brand == DeviceBrand.HIKVISION || brand == DeviceBrand.EZVIZ -> 8000
+                                                brand == DeviceBrand.DAHUA || brand == DeviceBrand.IMOU || brand == DeviceBrand.KBVISION -> 37777
+                                                brand == DeviceBrand.XIONGMAI -> 34567
                                                 else -> 0
                                             }
 
-                                            // Device reset to default factory IP is awaiting activation/initialization
-                                            val isDefaultUnactivatedIp = (targetIp == "192.168.1.108" && (brand == DeviceBrand.DAHUA || brand == DeviceBrand.IMOU || brand == DeviceBrand.KBVISION || openPorts.contains(37777))) ||
-                                                                         (targetIp == "192.168.1.64" && (brand == DeviceBrand.HIKVISION || openPorts.contains(8000)))
+                                            // Ensure Web port is never confused with SDK port
+                                            val safeWebPort = if (webPort in PortScannerUtils.NON_WEB_PORTS) {
+                                                if (openPorts.contains(80)) 80
+                                                else if (openPorts.contains(443)) 443
+                                                else 80
+                                            } else {
+                                                webPort
+                                            }
 
+                                            // Generic ping/port scanner does not probe management protocol; default to active
+                                            // Real activation status is determined by SADP / DHIP / NetSDK protocol scanners.
                                             val device = CameraDevice(
                                                 id = if (mac.isNotBlank()) mac else (if (serial.isNotBlank()) serial else targetIp),
                                                 brand = brand,
                                                 category = category,
                                                 channelCount = channels,
-                                                model = modelName,
+                                                model = finalModelName,
                                                 serialNumber = serial,
                                                 macAddress = mac,
                                                 ipv4Address = targetIp,
-                                                httpPort = webPort,
+                                                httpPort = safeWebPort,
                                                 sdkPort = detectedSdk,
                                                 rtspPort = detectedRtsp,
                                                 rawProtocol = "PING/PORT",
                                                 verifiedOpenPorts = openPorts,
-                                                isActivated = !isDefaultUnactivatedIp
+                                                isActivated = true
                                             )
                                             onDeviceFound(device)
                                         }
@@ -215,15 +245,15 @@ class SubnetIpScanner {
             when {
                 IMOU_OUIS.contains(oui) -> return Triple(DeviceBrand.IMOU, "Camera IMOU", "")
                 DAHUA_OUIS.contains(oui) -> return Triple(DeviceBrand.DAHUA, "Dahua Device", "")
-                HIKVISION_OUIS.contains(oui) -> return Triple(DeviceBrand.HIKVISION, "Hikvision Device", "")
-                EZVIZ_OUIS.contains(oui) -> return Triple(DeviceBrand.EZVIZ, "EZVIZ Device", "")
+                HIKVISION_OUIS.contains(oui) -> return Triple(DeviceBrand.HIKVISION, "Camera Hikvision", "")
+                EZVIZ_OUIS.contains(oui) -> return Triple(DeviceBrand.EZVIZ, "Camera EZVIZ", "")
                 UNIVIEW_OUIS.contains(oui) -> return Triple(DeviceBrand.UNIVIEW, "Uniview Device", "")
                 TIANDY_OUIS.contains(oui) -> return Triple(DeviceBrand.TIANDY, "Tiandy Device", "")
             }
         }
 
         // 2. Active HTTP banner probe on web ports
-        val webPorts = ports.filter { it in setOf(80, 8080, 8089, 8000, 8899) }
+        val webPorts = ports.filter { it in setOf(80, 8080, 8089, 8899) }
         for (port in webPorts) {
             val bannerMatch = checkHttpBanner(ip, port, mac)
             if (bannerMatch != null) {
@@ -242,9 +272,7 @@ class SubnetIpScanner {
             }
             ports.contains(34567) -> Triple(DeviceBrand.XIONGMAI, "Xiongmai Net DVR/NVR", "")
             ports.contains(8899) -> Triple(DeviceBrand.XIONGMAI, "Xiongmai Device", "")
-            // Port 8000 is ONLY Hikvision if MAC is Hikvision or port 554 (RTSP) is open!
-            ports.contains(8000) && (HIKVISION_OUIS.any { mac.startsWith(it, ignoreCase = true) } || ports.contains(554)) ->
-                Triple(DeviceBrand.HIKVISION, "Hikvision Device", "")
+            ports.contains(8000) -> Triple(DeviceBrand.HIKVISION, "Camera Hikvision", "")
             ports.contains(554) -> Triple(DeviceBrand.ONVIF, "Camera ONVIF", "")
             else -> Triple(DeviceBrand.UNKNOWN, "Thiết bị mạng", "")
         }
@@ -254,89 +282,99 @@ class SubnetIpScanner {
         try {
             val url = URL("http://$ip:$port/")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 250
-                readTimeout = 250
+                connectTimeout = 300
+                readTimeout = 300
                 requestMethod = "GET"
                 instanceFollowRedirects = false
             }
-            conn.connect()
-            val server = (conn.getHeaderField("Server") ?: "").lowercase()
-            val auth = conn.getHeaderField("WWW-Authenticate") ?: ""
-            var title = ""
-            var body = ""
             try {
-                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-                body = stream?.bufferedReader()?.use { it.readText().take(1500) } ?: ""
-                val titleMatch = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE).find(body)
-                title = titleMatch?.groups?.get(1)?.value?.trim() ?: ""
-            } catch (_: Exception) {}
-
-            // Explicit Web Server / Virtual Machine filter (e.g. uvicorn, nginx, apache)
-            val isExplicitServer = server.contains("uvicorn") || server.contains("gunicorn") ||
-                    server.contains("nginx") || server.contains("apache") || server.contains("caddy") ||
-                    server.contains("werkzeug") || server.contains("python") || server.contains("openssh")
-            if (isExplicitServer) {
-                return Triple(DeviceBrand.UNKNOWN, if (title.isNotBlank()) title else "Máy chủ Web ($server)", "")
-            }
-
-            // Extract Dahua/IMOU realm serial from auth header
-            var serial = ""
-            if (auth.isNotBlank()) {
-                val realmMatch = Regex("realm=[\"']Login to ([A-Za-z0-9]+)[\"']", RegexOption.IGNORE_CASE).find(auth)
-                if (realmMatch != null) {
-                    serial = realmMatch.groupValues[1].trim()
-                }
-            }
-
-            // Quick Dahua/IMOU magicBox probe if port 80/8080 didn't yield realm
-            if (serial.isBlank() && (port == 80 || port == 8080)) {
+                conn.connect()
+                val server = (conn.getHeaderField("Server") ?: "").lowercase()
+                val auth = conn.getHeaderField("WWW-Authenticate") ?: ""
+                var title = ""
+                var body = ""
                 try {
-                    val mConn = (URL("http://$ip:$port/cgi-bin/magicBox.cgi?action=getSystemInfo").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 200
-                        readTimeout = 200
-                        requestMethod = "GET"
-                    }
-                    val mAuth = mConn.getHeaderField("WWW-Authenticate") ?: ""
-                    val rMatch = Regex("realm=[\"']Login to ([A-Za-z0-9]+)[\"']", RegexOption.IGNORE_CASE).find(mAuth)
-                    if (rMatch != null) {
-                        serial = rMatch.groupValues[1].trim()
-                    }
+                    val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                    body = stream?.bufferedReader()?.use { it.readText().take(1500) } ?: ""
+                    val titleMatch = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE).find(body)
+                    title = titleMatch?.groups?.get(1)?.value?.trim() ?: ""
                 } catch (_: Exception) {}
-            }
 
-            val isImou = body.contains("lechange", ignoreCase = true) ||
-                    body.contains("imou", ignoreCase = true) ||
-                    title.contains("imou", ignoreCase = true) ||
-                    serial.contains("PAJA", ignoreCase = true) ||
-                    mac.startsWith("38:AF:29", ignoreCase = true) ||
-                    Regex("^[4-9][D|H|L|K]", RegexOption.IGNORE_CASE).containsMatchIn(serial)
+                // Explicit Web Server / Virtual Machine filter (e.g. uvicorn, nginx, apache)
+                val isExplicitServer = server.contains("uvicorn") || server.contains("gunicorn") ||
+                        server.contains("nginx") || server.contains("apache") || server.contains("caddy") ||
+                        server.contains("werkzeug") || server.contains("python") || server.contains("openssh")
+                if (isExplicitServer) {
+                    return Triple(DeviceBrand.UNKNOWN, if (title.isNotBlank()) title else "Máy chủ Web ($server)", "")
+                }
 
-            if (isImou) {
-                val modelName = if (serial.isNotBlank()) "Camera IMOU ($serial)" else "Camera IMOU"
-                return Triple(DeviceBrand.IMOU, modelName, serial)
-            }
+                // Extract Dahua/IMOU realm serial from auth header
+                var serial = ""
+                if (auth.isNotBlank()) {
+                    val realmMatch = Regex("realm=[\"']Login to ([A-Za-z0-9]+)[\"']", RegexOption.IGNORE_CASE).find(auth)
+                    if (realmMatch != null) {
+                        serial = realmMatch.groupValues[1].trim()
+                    }
+                }
 
-            if (serial.isNotBlank()) {
-                return Triple(DeviceBrand.DAHUA, "Dahua Device ($serial)", serial)
-            }
+                // Quick Dahua/IMOU magicBox probe if port 80/8080 didn't yield realm
+                if (serial.isBlank() && (port == 80 || port == 8080)) {
+                    try {
+                        val mConn = (URL("http://$ip:$port/cgi-bin/magicBox.cgi?action=getSystemInfo").openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 200
+                            readTimeout = 200
+                            requestMethod = "GET"
+                        }
+                        try {
+                            val mAuth = mConn.getHeaderField("WWW-Authenticate") ?: ""
+                            val rMatch = Regex("realm=[\"']Login to ([A-Za-z0-9]+)[\"']", RegexOption.IGNORE_CASE).find(mAuth)
+                            if (rMatch != null) {
+                                serial = rMatch.groupValues[1].trim()
+                            }
+                        } finally {
+                            try { mConn.errorStream?.close() } catch (_: Exception) {}
+                            mConn.disconnect()
+                        }
+                    } catch (_: Exception) {}
+                }
 
-            val banner = "$server $auth $title $body".lowercase()
-            return when {
-                banner.contains("hikvision") || banner.contains("dvr-webs") || banner.contains("hikvision-webs") ->
-                    Triple(DeviceBrand.HIKVISION, if (title.isNotBlank()) title else "Hikvision Device", "")
-                banner.contains("dahua") || banner.contains("app-webs") || banner.contains("dhip") ->
-                    Triple(DeviceBrand.DAHUA, if (title.isNotBlank()) title else "Dahua Device", "")
-                banner.contains("ezviz") ->
-                    Triple(DeviceBrand.EZVIZ, if (title.isNotBlank()) title else "EZVIZ Device", "")
-                banner.contains("kbvision") ->
-                    Triple(DeviceBrand.KBVISION, if (title.isNotBlank()) title else "KBVISION Device", "")
-                banner.contains("uniview") || banner.contains("unv") ->
-                    Triple(DeviceBrand.UNIVIEW, if (title.isNotBlank()) title else "Uniview Device", "")
-                banner.contains("tiandy") ->
-                    Triple(DeviceBrand.TIANDY, if (title.isNotBlank()) title else "Tiandy Device", "")
-                banner.contains("xiongmai") || banner.contains("netsurveillance") || banner.contains("uc-httpd") ->
-                    Triple(DeviceBrand.XIONGMAI, if (title.isNotBlank()) title else "Xiongmai Device", "")
-                else -> null
+                val isImou = body.contains("lechange", ignoreCase = true) ||
+                        body.contains("imou", ignoreCase = true) ||
+                        title.contains("imou", ignoreCase = true) ||
+                        serial.contains("PAJA", ignoreCase = true) ||
+                        mac.startsWith("38:AF:29", ignoreCase = true) ||
+                        Regex("^[4-9][DHLK]", RegexOption.IGNORE_CASE).containsMatchIn(serial)
+
+                if (isImou) {
+                    val modelName = if (serial.isNotBlank()) "Camera IMOU ($serial)" else "Camera IMOU"
+                    return Triple(DeviceBrand.IMOU, modelName, serial)
+                }
+
+                if (serial.isNotBlank()) {
+                    return Triple(DeviceBrand.DAHUA, "Dahua Device ($serial)", serial)
+                }
+
+                val banner = "$server $auth $title $body".lowercase()
+                return when {
+                    banner.contains("hikvision") || banner.contains("dvr-webs") || banner.contains("hikvision-webs") || banner.contains("app-webs") ->
+                        Triple(DeviceBrand.HIKVISION, if (title.isNotBlank()) title else "Camera Hikvision", "")
+                    banner.contains("dahua") || banner.contains("dhip") ->
+                        Triple(DeviceBrand.DAHUA, if (title.isNotBlank()) title else "Camera Dahua", "")
+                    banner.contains("ezviz") ->
+                        Triple(DeviceBrand.EZVIZ, if (title.isNotBlank()) title else "Camera EZVIZ", "")
+                    banner.contains("kbvision") ->
+                        Triple(DeviceBrand.KBVISION, if (title.isNotBlank()) title else "Camera KBVISION", "")
+                    banner.contains("uniview") || banner.contains("unv") ->
+                        Triple(DeviceBrand.UNIVIEW, if (title.isNotBlank()) title else "Camera Uniview", "")
+                    banner.contains("tiandy") ->
+                        Triple(DeviceBrand.TIANDY, if (title.isNotBlank()) title else "Camera Tiandy", "")
+                    banner.contains("xiongmai") || banner.contains("netsurveillance") || banner.contains("uc-httpd") ->
+                        Triple(DeviceBrand.XIONGMAI, if (title.isNotBlank()) title else "Camera Xiongmai", "")
+                    else -> null
+                }
+            } finally {
+                try { conn.errorStream?.close() } catch (_: Exception) {}
+                conn.disconnect()
             }
         } catch (_: Exception) {
             return null

@@ -22,15 +22,25 @@ enum class DeviceBrand(
         fun fromModelOrVendor(value: String): DeviceBrand {
             val lower = value.lowercase()
             return when {
-                lower.contains("hikvision") || lower.contains("ds-2cd") || lower.contains("ds-2cv") || lower.contains("ds-7") || lower.contains("hilook") || lower.contains("hik-") -> HIKVISION
+                lower.contains("hikvision") || lower.contains("hilook") || lower.contains("hiwatch") ||
+                    lower.contains("hik-") || lower.contains("sadp") ||
+                    lower.contains("ds-2") || lower.contains("ds-3") || lower.contains("ds-7") ||
+                    lower.contains("ds-8") || lower.contains("ds-9") || lower.contains("ds-k") ||
+                    lower.contains("ds-p") || lower.contains("ids-") ||
+                    Regex("(?:^|[^a-z0-9])i?ds-[0-9a-z]", RegexOption.IGNORE_CASE).containsMatchIn(lower) ||
+                    Regex("(?:^|[^a-z0-9])hw[ndic]-[0-9a-z]", RegexOption.IGNORE_CASE).containsMatchIn(lower) ||
+                    Regex("(?:^|[^a-z0-9])thc-[0-9a-z]", RegexOption.IGNORE_CASE).containsMatchIn(lower) -> HIKVISION
                 lower.contains("ezviz") || lower.contains("cs-") -> EZVIZ
                 lower.contains("kbvision") || lower.contains("kx-") -> KBVISION
+                // Tên hãng IMOU rõ ràng được ưu tiên; sau đó Dahua (tên hãng / mã model) phải xét TRƯỚC các từ khoá/regex serial chung của IMOU
+                // (số serial Dahua như 4L0..., 6H0... khớp regex serial IMOU nên trước đây bị nhận nhầm là IMOU)
+                lower.contains("imou") || lower.contains("lechange") -> IMOU
+                lower.contains("dahua") || lower.contains("dh-") || lower.contains("dhi-") || lower.contains("ipc-hfw") || lower.contains("ipc-hdw") || lower.contains("ipc-hdbw") -> DAHUA
                 lower.contains("imou") || lower.contains("lechange") || lower.contains("ranger") || lower.contains("cruiser") ||
                     lower.contains("cue") || lower.contains("bullet") || lower.contains("ipc-a") || lower.contains("ipc-f") ||
                     lower.contains("ipc-c2") || lower.contains("ipc-c") || lower.contains("ipc-ta") || lower.contains("ipc-s") ||
                     lower.contains("paja") || lower.contains("38:af:29") ||
-                    Regex("(?:\\b|[_-])[4-9][d|h|l|k][0-9a-z]{5,}", RegexOption.IGNORE_CASE).containsMatchIn(value) -> IMOU
-                lower.contains("dahua") || lower.contains("dh-") || lower.contains("dhi-") || lower.contains("ipc-hfw") || lower.contains("ipc-hdw") || lower.contains("ipc-hdbw") -> DAHUA
+                    Regex("(?:\\b|[_-])[4-9][dhlk][0-9a-z]{5,}", RegexOption.IGNORE_CASE).containsMatchIn(value) -> IMOU
                 lower.contains("tiandy") || lower.contains("tc-c") || lower.contains("tc-r") || lower.contains("tc-n") -> TIANDY
                 lower.contains("uniview") || lower.contains("unv") || lower.contains("ipc3") || lower.contains("nvr3") -> UNIVIEW
                 lower.contains("xiongmai") || lower.contains("xmeye") || lower.contains("xm_") || lower.contains("netsurveillance") -> XIONGMAI

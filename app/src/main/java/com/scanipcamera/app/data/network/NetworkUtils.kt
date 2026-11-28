@@ -63,7 +63,8 @@ class NetworkUtils(private val context: Context) {
      */
     fun getWifiNetworkInterface(): NetworkInterface? {
         try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            // toList(): Enumeration chỉ duyệt được 1 lần, vòng lặp dự phòng bên dưới cần duyệt lại
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList() ?: return null
             for (iface in interfaces) {
                 if (!iface.isUp || iface.isLoopback) continue
                 val name = iface.name.lowercase()

@@ -20,8 +20,9 @@ object RtspHelper {
         password: String = "",
         channel: Int = 1
     ): List<RtspStreamInfo> {
-        val userEnc = URLEncoder.encode(username, "UTF-8")
-        val passEnc = URLEncoder.encode(password, "UTF-8")
+        // URLEncoder mã hoá khoảng trắng thành "+", nhưng trong phần userinfo của URI "+" là ký tự thường → phải dùng %20
+        val userEnc = URLEncoder.encode(username, "UTF-8").replace("+", "%20")
+        val passEnc = URLEncoder.encode(password, "UTF-8").replace("+", "%20")
         val auth = if (password.isNotEmpty()) "$userEnc:$passEnc@" else if (username.isNotEmpty()) "$userEnc@" else ""
         val ip = device.ipv4Address
         val port = if (device.rtspPort > 0) device.rtspPort else 554

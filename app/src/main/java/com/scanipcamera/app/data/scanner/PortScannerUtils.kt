@@ -18,7 +18,18 @@ object PortScannerUtils {
         8008, 8082, 8085, 8090, 8686, 9000, 554, 8554, 37777, 34567, 8899, 443, 8443
     )
 
-    fun isHttpPort(ip: String, port: Int, timeoutMs: Int = 200): Boolean {
+    // Non-HTTP ports that must NEVER be treated as Web management ports
+    val NON_WEB_PORTS = setOf(
+        554, 8554,       // RTSP Video Streaming
+        8000, 8200,      // Hikvision SDK / CommandPort
+        37777, 37778,    // Dahua NetSDK
+        34567,           // Xiongmai NetSDK
+        37020, 37810,    // SADP / Dahua UDP Discovery
+        3702             // ONVIF WS-Discovery
+    )
+
+    fun isHttpPort(ip: String, port: Int, timeoutMs: Int = 350): Boolean {
+        if (port in NON_WEB_PORTS) return false
         var socket: Socket? = null
         try {
             socket = Socket()
@@ -29,14 +40,15 @@ object PortScannerUtils {
             out.write(req.toByteArray(Charsets.US_ASCII))
             out.flush()
 
-            val buf = ByteArray(512)
+            val buf = ByteArray(1024)
             val read = socket.getInputStream().read(buf)
             if (read > 0) {
                 val resp = String(buf, 0, read, Charsets.US_ASCII)
-                return resp.startsWith("HTTP/") ||
+                return resp.startsWith("HTTP/", ignoreCase = true) ||
                         resp.contains("<html", ignoreCase = true) ||
                         resp.contains("<title", ignoreCase = true) ||
-                        resp.contains("Server:", ignoreCase = true)
+                        resp.contains("Server:", ignoreCase = true) ||
+                        resp.contains("WWW-Authenticate:", ignoreCase = true)
             }
         } catch (_: Exception) {
         } finally {
@@ -47,13 +59,13 @@ object PortScannerUtils {
 
     /**
      * Ultra-fast parallel detection of open CCTV ports and exact HTTP web port.
-     * Completes in ~120-150ms total by checking all priority CCTV ports concurrently.
+     * Completes in ~120-180ms total by checking all priority CCTV ports concurrently.
      */
     suspend fun detectWebAndOpenPorts(
         ip: String,
         candidatePort: Int = 80,
         extraPorts: Collection<Int> = emptyList(),
-        timeoutMs: Int = 120
+        timeoutMs: Int = 150
     ): Pair<Int, Set<Int>> = withContext(Dispatchers.IO) {
         val open = Collections.synchronizedSet(mutableSetOf<Int>())
         val targets = (listOf(candidatePort) + extraPorts + COMMON_CCTV_PORTS.toList())
@@ -78,17 +90,31 @@ object PortScannerUtils {
 
         val openSnapshot = open.toSet()
 
-        // Filter out purely video/SDK streaming ports (554, 8554, 37777, 34567) to find web candidates
-        val webCandidates = openSnapshot.filter { it != 554 && it != 8554 && it != 37777 && it != 34567 }
+        // Filter out purely video/SDK streaming ports to find genuine web candidates
+        val webCandidates = openSnapshot.filter { it !in NON_WEB_PORTS }
+
+        // Sanitize candidatePort so it is never a proprietary SDK port
+        val safeCandidate = if (candidatePort in NON_WEB_PORTS) 80 else candidatePort
 
         // Find exact HTTP response
         val detectedWeb = when {
-            candidatePort in webCandidates && isHttpPort(ip, candidatePort, 150) -> candidatePort
-            else -> webCandidates.firstOrNull { isHttpPort(ip, it, 150) }
-                ?: (if (candidatePort in openSnapshot) candidatePort else webCandidates.firstOrNull() ?: candidatePort)
+            safeCandidate in webCandidates && isHttpPort(ip, safeCandidate, 350) -> safeCandidate
+            80 in webCandidates -> 80
+            else -> {
+                val httpConfirmed = webCandidates.firstOrNull { isHttpPort(ip, it, 350) }
+                if (httpConfirmed != null) {
+                    httpConfirmed
+                } else {
+                    // Preference order for standard CCTV Web / HTTPS ports
+                    webCandidates.firstOrNull { it == 80 }
+                        ?: webCandidates.firstOrNull { it in listOf(8080, 8081, 8088, 8888, 81, 82, 88, 8008, 443, 8443) }
+                        ?: (if (safeCandidate in webCandidates) safeCandidate else (webCandidates.firstOrNull() ?: 80))
+                }
+            }
         }
 
-        Pair(if (detectedWeb > 0) detectedWeb else 80, openSnapshot)
+        val finalWeb = if (detectedWeb !in NON_WEB_PORTS && detectedWeb > 0) detectedWeb else 80
+        Pair(finalWeb, openSnapshot)
     }
 
     suspend fun scanPortsRange(
