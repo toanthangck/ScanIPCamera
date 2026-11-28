@@ -51,6 +51,7 @@ fun ScannerScreen(
     val wifiInfo by viewModel.wifiInfo.collectAsState()
     val wanInfo by viewModel.wanInfo.collectAsState()
     val scanMode by viewModel.scanMode.collectAsState()
+    val autoScanEnabled by viewModel.autoScanEnabled.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
 
     val editingDevice by viewModel.editingDevice.collectAsState()
@@ -72,8 +73,23 @@ fun ScannerScreen(
     val showWifiCameraInitDialog by viewModel.showWifiCameraInitDialog.collectAsState()
     val showBatchActivationDialog by viewModel.showBatchActivationDialog.collectAsState()
 
-    var defaultUser by remember(googleUser.defaultUsername) { mutableStateOf(googleUser.defaultUsername) }
-    var defaultPassword by remember(googleUser.defaultCameraPassword) { mutableStateOf(googleUser.defaultCameraPassword) }
+    var defaultUser by remember { mutableStateOf(googleUser.defaultUsername) }
+    var defaultPassword by remember { mutableStateOf(googleUser.defaultCameraPassword) }
+    // Chỉ đồng bộ lại khi giá trị lưu thay đổi từ nơi khác (vd. hộp thoại mật khẩu mặc định),
+    // không ghi đè khi đang gõ (giá trị lưu đã được trim)
+    LaunchedEffect(googleUser.defaultUsername) {
+        if (defaultUser.trim() != googleUser.defaultUsername) defaultUser = googleUser.defaultUsername
+    }
+    LaunchedEffect(googleUser.defaultCameraPassword) {
+        if (defaultPassword.trim() != googleUser.defaultCameraPassword) defaultPassword = googleUser.defaultCameraPassword
+    }
+    val playbackChannel by viewModel.playbackChannel.collectAsState()
+    val screenContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        viewModel.shareIntent.collect { intent ->
+            runCatching { screenContext.startActivity(intent) }
+        }
+    }
 
     var showWanDialogDirect by remember { mutableStateOf(false) }
     var showNetworkCard by remember { mutableStateOf(false) }
@@ -239,19 +255,51 @@ fun ScannerScreen(
                         }
                     }
 
-                    // Badge đếm số lượng thiết bị
-                    Surface(
-                        color = colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
-                        shape = shapes.small,
-                        shadowElevation = 1.dp
+                    // Badge đếm số lượng thiết bị + công tắc quét tự động
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${devices.size} Thiết bị đã phát hiện",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        Surface(
+                            color = colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
+                            shape = shapes.small,
+                            shadowElevation = 1.dp
+                        ) {
+                            Text(
+                                text = "${devices.size} Thiết bị đã phát hiện",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        Surface(
+                            color = if (autoScanEnabled) colorScheme.primaryContainer else colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
+                            shape = shapes.small,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .clip(shapes.small)
+                                .clickable { viewModel.setAutoScanEnabled(!autoScanEnabled) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Autorenew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = if (autoScanEnabled) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (autoScanEnabled) "Tự động: BẬT" else "Tự động: TẮT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (autoScanEnabled) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -273,7 +321,7 @@ fun ScannerScreen(
                         value = defaultUser,
                         onValueChange = {
                             defaultUser = it
-                            viewModel.updateDefaultCredentials(it, defaultPassword, defaultPassword)
+                            viewModel.updateDefaultCredentials(it, defaultPassword, googleUser.defaultNvrPassword)
                         },
                         placeholder = "Tài khoản",
                         leadingIcon = Icons.Default.Person,
@@ -283,7 +331,7 @@ fun ScannerScreen(
                         value = defaultPassword,
                         onValueChange = {
                             defaultPassword = it
-                            viewModel.updateDefaultCredentials(defaultUser, it, it)
+                            viewModel.updateDefaultCredentials(defaultUser, it, googleUser.defaultNvrPassword)
                         },
                         placeholder = "Mật khẩu",
                         leadingIcon = Icons.Default.Lock,
@@ -843,6 +891,7 @@ fun ScannerScreen(
                 phoneSubnetMask = wifiInfo.subnetMask,
                 phoneGateway = wifiInfo.gateway,
                 defaultPassword = defaultPassword,
+                usedIps = devices.filter { it.id != device.id }.map { it.ipv4Address }.toSet(),
                 onDismiss = { viewModel.closeConfigDialog() },
                 onSave = { payload -> viewModel.applyNetworkConfig(device, payload) }
             )
@@ -892,8 +941,8 @@ fun ScannerScreen(
                 phoneSubnetMask = wifiInfo.subnetMask,
                 defaultEmail = googleUser.email,
                 onDismiss = { viewModel.closeWifiCameraInitDialog() },
-                onActivateWired = { targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime ->
-                    viewModel.activateDeviceWithConfig(targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime)
+                onActivateWired = { targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime, onResult ->
+                    viewModel.activateDeviceWithConfig(targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime, onResult)
                 },
                 onRefreshScan = { viewModel.startScanning() },
                 onSuccessFinish = {
@@ -922,7 +971,7 @@ fun ScannerScreen(
                 defaultPassword = defaultPassword,
                 onOpenPlayback = { channel ->
                     viewModel.closeLiveViewDialog()
-                    viewModel.openPlaybackDialog(device)
+                    viewModel.openPlaybackDialog(device, channel)
                 },
                 onDismiss = { viewModel.closeLiveViewDialog() }
             )
@@ -934,6 +983,7 @@ fun ScannerScreen(
                 device = device,
                 defaultUser = defaultUser,
                 defaultPassword = defaultPassword,
+                initialChannel = playbackChannel,
                 onDismiss = { viewModel.closePlaybackDialog() }
             )
         }
@@ -942,6 +992,8 @@ fun ScannerScreen(
         diagnosticDevice?.let { device ->
             DiagnosticDialog(
                 device = device,
+                defaultUser = defaultUser,
+                defaultPassword = defaultPassword,
                 onDismiss = { viewModel.closeDiagnosticDialog() }
             )
         }
@@ -1012,6 +1064,8 @@ fun ScannerScreen(
                 defaultCompanyName = googleUser.companyName,
                 defaultTechnicianName = googleUser.technicianName,
                 defaultTechnicianPhone = googleUser.technicianPhone,
+                defaultHandoverUser = googleUser.defaultUsername,
+                defaultHandoverPassword = googleUser.defaultCameraPassword,
                 onDismiss = {
                     showHandoverDialog = false
                     viewModel.closeEditProjectDialog()
@@ -1048,7 +1102,6 @@ fun ScannerScreen(
 
         // Google Sync Dialog
         if (showGoogleSyncDialog) {
-            val context = LocalContext.current
             GoogleSyncDialog(
                 user = googleUser,
                 projectCount = siteProjects.size,
@@ -1056,17 +1109,11 @@ fun ScannerScreen(
                 onSignIn = { email, name -> viewModel.signInGoogle(email, name) },
                 onSignOut = { viewModel.signOutGoogle() },
                 onSyncToGoogle = {
-                    val intent = viewModel.syncAllToGoogleCloud()
-                    if (intent != null) {
-                        context.startActivity(android.content.Intent.createChooser(intent, "Sao lưu dự án lên Google Drive"))
-                    }
+                    viewModel.syncAllToGoogleCloud("Sao lưu dự án lên Google Drive")
                 },
                 onRestoreFromJson = { json -> viewModel.restoreBackupFromJson(json) },
                 onExportBackup = {
-                    val intent = viewModel.syncAllToGoogleCloud()
-                    if (intent != null) {
-                        context.startActivity(android.content.Intent.createChooser(intent, "Chia sẻ file sao lưu"))
-                    }
+                    viewModel.syncAllToGoogleCloud("Chia sẻ file sao lưu")
                 },
                 onUpdateTechnicianProfile = { name, phone, company ->
                     viewModel.updateTechnicianProfile(name, phone, company)

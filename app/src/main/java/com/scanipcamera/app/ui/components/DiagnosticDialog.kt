@@ -49,6 +49,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun DiagnosticDialog(
     device: CameraDevice,
+    defaultUser: String = "admin",
+    defaultPassword: String = "",
     onDismiss: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -68,7 +70,7 @@ fun DiagnosticDialog(
         device.brand == DeviceBrand.KBVISION || device.category == DeviceCategory.NVR ||
         device.category == DeviceCategory.DVR || device.verifiedOpenPorts.contains(37777)
     }
-    var hddPassword by remember { mutableStateOf("admin12345") }
+    var hddPassword by remember { mutableStateOf(defaultPassword) }
     var isCheckingHdd by remember { mutableStateOf(false) }
     var hddList by remember { mutableStateOf<List<DevHddInfo>?>(null) }
     var hddMessage by remember { mutableStateOf<String?>(null) }
@@ -124,21 +126,25 @@ fun DiagnosticDialog(
         coroutineScope.launch {
             securityAudit = NetworkDiagnosticUtils.auditDefaultCredentials(
                 ip = device.ipv4Address,
-                sdkPort = if (device.sdkPort > 0) device.sdkPort else 37777,
-                isDahua = isDahuaDevice
+                sdkPort = if (device.sdkPort > 0) device.sdkPort else (if (device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ) 8000 else 37777),
+                isDahua = isDahuaDevice && device.brand != DeviceBrand.HIKVISION && device.brand != DeviceBrand.EZVIZ
             )
             isAuditingSecurity = false
         }
     }
 
     fun runHddCheck() {
+        if (hddPassword.isBlank()) {
+            hddMessage = "Chưa có mật khẩu thiết bị! Vui lòng cài đặt mật khẩu mặc định trên màn hình chính."
+            return
+        }
         isCheckingHdd = true
         hddMessage = null
         coroutineScope.launch {
             val res = DahuaNetSdkManager.queryHddState(
                 ip = device.ipv4Address,
                 port = if (device.sdkPort > 0) device.sdkPort else 37777,
-                user = "admin",
+                user = defaultUser.ifBlank { "admin" },
                 pass = hddPassword.trim()
             )
             res.onSuccess { list ->

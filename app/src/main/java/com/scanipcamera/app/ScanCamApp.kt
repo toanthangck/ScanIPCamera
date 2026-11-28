@@ -71,13 +71,13 @@ class ScanCamApp : Application() {
         while (current != null) {
             val trace = current.stackTrace
             if (trace.any { elem ->
+                    // Chỉ khớp lớp của framework OEM. KHÔNG khớp Choreographer/ViewRootImpl:
+                    // mọi lần recompose/vẽ/chạm của app đều đi qua chúng nên sẽ nuốt mất lỗi thật.
                     val cls = elem.className.lowercase()
                     cls.contains("mediatek") ||
                     cls.contains("boostfwk") ||
                     cls.contains("boostmodule") ||
-                    (cls.contains("choreographer") && current is NullPointerException) ||
-                    cls.contains("smartclip") ||
-                    (cls.contains("viewrootimpl") && current is NullPointerException)
+                    cls.contains("smartclip")
                 }) {
                 return true
             }

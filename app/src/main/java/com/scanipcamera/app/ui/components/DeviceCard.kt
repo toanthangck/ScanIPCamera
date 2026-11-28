@@ -35,6 +35,7 @@ import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.DeviceCategory
 import com.scanipcamera.app.data.network.NetworkUtils
+import com.scanipcamera.app.data.scanner.PortScannerUtils
 import com.scanipcamera.app.ui.theme.SuccessGreen
 import com.scanipcamera.app.ui.theme.WarningAmber
 
@@ -80,7 +81,12 @@ fun DeviceCard(
         device.model.startsWith("TC-R", ignoreCase = true)
     }
 
-    val activeHttpPort = if (device.httpPort > 0) device.httpPort else 80
+    val activeHttpPort = when {
+        device.httpPort !in PortScannerUtils.NON_WEB_PORTS && device.httpPort > 0 -> device.httpPort
+        device.verifiedOpenPorts.contains(80) -> 80
+        device.verifiedOpenPorts.contains(443) -> 443
+        else -> 80
+    }
     var isExpanded by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
 
@@ -312,7 +318,7 @@ fun DeviceCard(
                     )
                     Spacer(modifier = Modifier.width(3.dp))
                     Text(
-                        text = device.ipv4Address,
+                        text = if (activeHttpPort != 80 && activeHttpPort != 443) "${device.ipv4Address}:$activeHttpPort" else device.ipv4Address,
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.ExtraBold,
@@ -354,7 +360,8 @@ fun DeviceCard(
                         // Web Port
                         Surface(
                             onClick = {
-                                val url = "http://${device.ipv4Address}:$activeHttpPort"
+                                val scheme = if (activeHttpPort == 443 || activeHttpPort == 8443) "https" else "http"
+                                val url = "$scheme://${device.ipv4Address}:$activeHttpPort"
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 }.onFailure {
@@ -388,7 +395,16 @@ fun DeviceCard(
                         }
 
                         // SDK Port
-                        val sdkVal = if (device.sdkPort > 0) device.sdkPort else (if (device.brand == DeviceBrand.HIKVISION) 8000 else 37777)
+                        val sdkVal = when {
+                            device.sdkPort > 0 -> device.sdkPort
+                            device.verifiedOpenPorts.contains(8000) -> 8000
+                            device.verifiedOpenPorts.contains(37777) -> 37777
+                            device.verifiedOpenPorts.contains(34567) -> 34567
+                            device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ -> 8000
+                            device.brand == DeviceBrand.DAHUA || device.brand == DeviceBrand.KBVISION || device.brand == DeviceBrand.IMOU -> 37777
+                            device.brand == DeviceBrand.XIONGMAI -> 34567
+                            else -> 0
+                        }
                         if (sdkVal > 0) {
                             Surface(
                                 onClick = onDiagnosticClick,

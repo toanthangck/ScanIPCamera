@@ -21,8 +21,12 @@ import com.scanipcamera.app.data.network.WifiNetworkInfo
 import com.scanipcamera.app.data.repository.SiteProjectRepository
 import com.scanipcamera.app.data.scanner.DeviceScannerManager
 import com.scanipcamera.app.data.scanner.ScanMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -167,10 +171,127 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _siteProjects = MutableStateFlow<List<SiteProject>>(emptyList())
     val siteProjects: StateFlow<List<SiteProject>> = _siteProjects.asStateFlow()
 
+    // ------------------------------------------------------------ Quét tự động
+
+    /** Bật/tắt quét tự động (mặc định bật). */
+    private val _autoScanEnabled = MutableStateFlow(true)
+    val autoScanEnabled: StateFlow<Boolean> = _autoScanEnabled.asStateFlow()
+
+    /** Ứng dụng đang hiển thị trên màn hình (không quét nền khi app bị ẩn). */
+    @Volatile
+    private var isAppVisible = true
+
+    /** Số thao tác cấu hình đang chạy (kích hoạt, đổi IP...). Khi > 0 thì tạm dừng quét nền. */
+    private val busyOperations = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private var autoScanJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Khoá tuần tự hoá giữa lượt quét do ViewModel khởi chạy và thao tác cấu hình.
+     * Không lồng nhau: busy() và runScanLocked() chỉ được gọi ở mức ngoài cùng, nên không thể deadlock.
+     */
+    private val opMutex = Mutex()
+
+    /** Sự kiện một lần: Intent chia sẻ file sao lưu để màn hình mở. */
+    private val _shareIntent = MutableSharedFlow<Intent>(extraBufferCapacity = 1)
+    val shareIntent: SharedFlow<Intent> = _shareIntent.asSharedFlow()
+
+    private val _playbackChannel = MutableStateFlow(0)
+    val playbackChannel: StateFlow<Int> = _playbackChannel.asStateFlow()
+
     init {
         scannerManager.refreshWifiInfo()
         fetchWanInfo()
         loadSiteProjects()
+        startAutoScanLoop()
+    }
+
+    fun setAutoScanEnabled(enabled: Boolean) {
+        _autoScanEnabled.value = enabled
+        _userMessage.value = if (enabled) "Đã bật quét tự động" else "Đã tắt quét tự động"
+    }
+
+    /** Gọi từ Activity onStart/onStop. */
+    fun setAppVisible(visible: Boolean) {
+        val wasHidden = !isAppVisible
+        isAppVisible = visible
+        // Quay lại app: làm mới ngay (camera có thể đã đổi trạng thái khi app ẩn)
+        if (visible && wasHidden && _autoScanEnabled.value) refreshInBackground(includeSubnetScan = true)
+    }
+
+    private fun isAnyBlockingDialogOpen(): Boolean =
+        _activatingDevice.value != null ||
+            _editingDevice.value != null ||
+            _rebootingDevice.value != null ||
+            _liveViewDevice.value != null ||
+            _playbackDevice.value != null ||
+            _showBatchActivationDialog.value ||
+            _showWifiCameraInitDialog.value
+
+    private fun startAutoScanLoop() {
+        autoScanJob?.cancel()
+        autoScanJob = viewModelScope.launch {
+            var cycle = 0
+            while (true) {
+                kotlinx.coroutines.delay(AUTO_SCAN_INTERVAL_MS)
+                val canRun = _autoScanEnabled.value &&
+                    isAppVisible &&
+                    busyOperations.get() == 0 &&
+                    !isAnyBlockingDialogOpen() &&
+                    !scannerManager.isScanRunning()
+                if (!canRun || opMutex.isLocked) continue
+                cycle++
+                // Dò cổng toàn dải mỗi FULL_SCAN_EVERY lượt; các lượt khác chỉ quét giao thức (nhẹ, nhanh)
+                opMutex.withLock {
+                    if (busyOperations.get() == 0) {
+                        scannerManager.startScan(
+                            clearExisting = false,
+                            quiet = true,
+                            includeSubnetScan = cycle % FULL_SCAN_EVERY == 0
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshInBackground(includeSubnetScan: Boolean = false) {
+        viewModelScope.launch {
+            runScanLocked {
+                scannerManager.startScan(clearExisting = false, quiet = true, includeSubnetScan = includeSubnetScan)
+            }
+        }
+    }
+
+    /** Chờ lượt quét đang chạy (nếu có) kết thúc, tối đa ~15 giây. */
+    private suspend fun waitForIdleScanner() {
+        var waited = 0
+        while (scannerManager.isScanRunning() && waited < 15_000) {
+            kotlinx.coroutines.delay(200)
+            waited += 200
+        }
+    }
+
+    /** Chạy một thao tác cấu hình; tạm dừng quét nền trong lúc chạy. */
+    private suspend fun <T> busy(block: suspend () -> T): T {
+        busyOperations.incrementAndGet()
+        try {
+            // Chờ lượt quét do ViewModel chạy kết thúc hẳn (không giới hạn 15s) để kết quả quét cũ không ghi đè trạng thái mới
+            return opMutex.withLock {
+                waitForIdleScanner()
+                block()
+            }
+        } finally {
+            busyOperations.decrementAndGet()
+        }
+    }
+
+    /** Chạy một lượt quét, tuần tự với các thao tác cấu hình (không gọi lồng trong busy). */
+    private suspend fun runScanLocked(block: suspend () -> Unit) {
+        opMutex.withLock {
+            waitForIdleScanner()
+            block()
+        }
     }
 
     fun fetchWanInfo() {
@@ -179,13 +300,25 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Quét thủ công (nút Quét): xoá danh sách và quét đầy đủ. */
     fun startScanning() {
         viewModelScope.launch {
             fetchWanInfo()
-            if (_scanMode.value == ScanMode.UDP_DISCOVERY) {
-                scannerManager.startScan()
-            } else {
-                scannerManager.startSubnetScan()
+            runScanLocked {
+                if (_scanMode.value == ScanMode.UDP_DISCOVERY) {
+                    scannerManager.startScan()
+                } else {
+                    scannerManager.startSubnetScan()
+                }
+            }
+        }
+    }
+
+    /** Làm mới sau khi cấu hình: giữ nguyên danh sách, chỉ cập nhật trạng thái. */
+    private fun refreshAfterChange() {
+        viewModelScope.launch {
+            runScanLocked {
+                scannerManager.startScan(clearExisting = false, quiet = false, includeSubnetScan = false)
             }
         }
     }
@@ -194,7 +327,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             fetchWanInfo()
             _scanMode.value = ScanMode.SUBNET_PING
-            scannerManager.startSubnetScan(customSubnetIp = customSubnetIp, clearExisting = false)
+            runScanLocked {
+                scannerManager.startSubnetScan(customSubnetIp = customSubnetIp, clearExisting = false)
+            }
         }
     }
 
@@ -259,7 +394,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _liveViewDevice.value = null
     }
 
-    fun openPlaybackDialog(device: CameraDevice) {
+    fun openPlaybackDialog(device: CameraDevice, channel: Int = 0) {
+        _playbackChannel.value = channel.coerceAtLeast(0)
         _playbackDevice.value = device
     }
 
@@ -336,10 +472,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         if (parts.size != 4) return "192.168.1.200"
         val prefix = "${parts[0]}.${parts[1]}.${parts[2]}."
 
-        val occupiedOctets = devices.value.mapNotNull { dev ->
-            val p = dev.ipv4Address.split(".")
-            if (p.size == 4 && "${p[0]}.${p[1]}.${p[2]}." == prefix) p[3].toIntOrNull() else null
-        }.toSet()
+        val occupiedOctets = occupiedOctetsIn(prefix)
 
         // Check 200..240 first
         for (cand in 200..240) {
@@ -356,62 +489,97 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         return "${prefix}200"
     }
 
+    /** Octet cuối đã bị chiếm trong dải prefix: thiết bị đã quét, IP điện thoại và gateway. */
+    private fun occupiedOctetsIn(prefix: String): Set<Int> {
+        val ips = devices.value.map { it.ipv4Address } + wifiInfo.value.ipAddress + wifiInfo.value.gateway
+        return ips.mapNotNull { ip ->
+            val p = ip.trim().split(".")
+            if (p.size == 4 && "${p[0]}.${p[1]}.${p[2]}." == prefix) p[3].toIntOrNull() else null
+        }.toSet()
+    }
+
+    private suspend fun configureNetworkFor(device: CameraDevice, payload: NetworkConfigPayload): Result<String> =
+        when (device.brand) {
+            DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> hikvisionConfigurator.configureNetwork(device, payload)
+            DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> dahuaConfigurator.configureNetwork(device, payload)
+            else -> {
+                val hikRes = hikvisionConfigurator.configureNetwork(device, payload)
+                if (hikRes.isSuccess) hikRes else dahuaConfigurator.configureNetwork(device, payload)
+            }
+        }
+
+    private suspend fun activateFor(device: CameraDevice, password: String, email: String): Result<String> =
+        when (device.brand) {
+            DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION ->
+                dahuaConfigurator.activateDevice(device.macAddress, device.ipv4Address, password, email)
+            else ->
+                hikvisionConfigurator.activateDevice(device.macAddress, device.ipv4Address, password, device.httpPort)
+        }
+
+    private fun defaultSdkPort(device: CameraDevice): Int = when {
+        device.sdkPort > 0 -> device.sdkPort
+        device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ -> 8000
+        else -> 37777
+    }
+
     fun applyNetworkConfig(device: CameraDevice, payload: NetworkConfigPayload) {
         viewModelScope.launch {
-            val result = when (device.brand) {
-                DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
-                    hikvisionConfigurator.configureNetwork(device, payload)
-                }
-                DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                    dahuaConfigurator.configureNetwork(device, payload)
-                }
-                else -> {
-                    val hikRes = hikvisionConfigurator.configureNetwork(device, payload)
-                    if (hikRes.isSuccess) hikRes else dahuaConfigurator.configureNetwork(device, payload)
-                }
-            }
-
+            _userMessage.value = "Đang đổi IP ${device.ipv4Address} → ${if (payload.isDhcp) "DHCP" else payload.newIp}..."
+            val result = busy { configureNetworkFor(device, payload) }
             result.onSuccess { msg ->
                 _userMessage.value = msg
                 closeConfigDialog()
-                kotlinx.coroutines.delay(1200)
-                startScanning()
+                scannerManager.updateDeviceState(
+                    device,
+                    device.copy(
+                        ipv4Address = if (payload.isDhcp) device.ipv4Address else payload.newIp,
+                        ipv4SubnetMask = payload.newSubnetMask,
+                        ipv4Gateway = payload.newGateway,
+                        isDhcpEnabled = payload.isDhcp
+                    )
+                )
+                refreshAfterChange()
             }.onFailure { err ->
-                _userMessage.value = "Lỗi: ${err.message}"
+                _userMessage.value = "Đổi IP thất bại: ${err.message}"
             }
         }
     }
 
     /**
-     * Batch IP assignment for multiple cameras sequentially
+     * Đổi IP hàng loạt, lần lượt từng thiết bị.
      */
     fun applyBatchNetworkConfig(payloads: List<Pair<CameraDevice, NetworkConfigPayload>>) {
         viewModelScope.launch {
             if (payloads.isEmpty()) return@launch
+            val failed = mutableListOf<String>()
             var successCount = 0
-            var failCount = 0
             val total = payloads.size
-            _userMessage.value = "Đang đổi IP hàng loạt cho $total thiết bị..."
-
-            for ((device, payload) in payloads) {
-                val result = when (device.brand) {
-                    DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
-                        hikvisionConfigurator.configureNetwork(device, payload)
-                    }
-                    DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                        dahuaConfigurator.configureNetwork(device, payload)
-                    }
-                    else -> {
-                        val hikRes = hikvisionConfigurator.configureNetwork(device, payload)
-                        if (hikRes.isSuccess) hikRes else dahuaConfigurator.configureNetwork(device, payload)
+            busy {
+                for ((idx, pair) in payloads.withIndex()) {
+                    val (device, payload) = pair
+                    _userMessage.value = "Đổi IP ${idx + 1}/$total: ${device.ipv4Address} → ${payload.newIp}..."
+                    val result = configureNetworkFor(device, payload)
+                    if (result.isSuccess) {
+                        successCount++
+                        scannerManager.updateDeviceState(
+                            device,
+                            device.copy(
+                                ipv4Address = if (payload.isDhcp) device.ipv4Address else payload.newIp,
+                                ipv4SubnetMask = payload.newSubnetMask,
+                                ipv4Gateway = payload.newGateway,
+                                isDhcpEnabled = payload.isDhcp
+                            )
+                        )
+                    } else {
+                        failed.add("${device.ipv4Address}: ${result.exceptionOrNull()?.message}")
                     }
                 }
-                if (result.isSuccess) successCount++ else failCount++
             }
-
-            _userMessage.value = "Đổi IP hàng loạt: $successCount thành công, $failCount thất bại"
-            kotlinx.coroutines.delay(1200)
-            startScanning()
+            _userMessage.value = buildString {
+                append("Đổi IP hàng loạt: $successCount thành công, ${failed.size} thất bại")
+                if (failed.isNotEmpty()) append("\n").append(failed.joinToString("\n"))
+            }
+            refreshAfterChange()
         }
     }
 
@@ -450,6 +618,10 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         activateDeviceWithConfig(device, newPassword)
     }
 
+    /**
+     * Kích hoạt 1 thiết bị, sau đó (tuỳ chọn) đổi IP và đồng bộ giờ.
+     * Chỉ đánh dấu "đã kích hoạt" khi thiết bị thực sự xác nhận.
+     */
     fun activateDeviceWithConfig(
         device: CameraDevice,
         newPassword: String,
@@ -457,49 +629,66 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         shouldChangeIp: Boolean = false,
         newIp: String = "",
         isDhcp: Boolean = false,
-        syncTime: Boolean = true
+        syncTime: Boolean = true,
+        onResult: ((Boolean, String) -> Unit)? = null
     ) {
         viewModelScope.launch {
+            var reported = false
             _userMessage.value = "Đang kích hoạt ${device.model.ifEmpty { device.ipv4Address }}..."
-            val result = when (device.brand) {
-                DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                    dahuaConfigurator.activateDevice(device.macAddress, device.ipv4Address, newPassword, email)
+            busy {
+                val result = activateFor(device, newPassword, email)
+                if (result.isFailure) {
+                    val failMsg = result.exceptionOrNull()?.message ?: "Kích hoạt thất bại"
+                    _userMessage.value = failMsg
+                    reported = true
+                    onResult?.invoke(false, failMsg)
+                    return@busy
                 }
-                else -> {
-                    hikvisionConfigurator.activateDevice(device.macAddress, device.ipv4Address, newPassword)
-                }
-            }
 
-            result.onSuccess { msg ->
-                _userMessage.value = "Kích hoạt thành công!"
                 closeActivationDialog()
+                var activeDevice = device.copy(isActivated = true)
+                scannerManager.updateDeviceState(device, activeDevice)
+                val notes = mutableListOf(result.getOrNull() ?: "Kích hoạt thành công!")
 
-                // Immediately change IP to avoid default IP conflict (.108 / .64)
                 if (shouldChangeIp && (newIp.isNotBlank() || isDhcp)) {
-                    kotlinx.coroutines.delay(800)
+                    val targetIp = if (isDhcp) device.ipv4Address else newIp.trim()
+                    _userMessage.value = "Kích hoạt xong, đang đổi IP sang ${if (isDhcp) "DHCP" else targetIp}..."
+                    kotlinx.coroutines.delay(1000)
                     val payload = NetworkConfigPayload(
                         macAddress = device.macAddress,
-                        newIp = if (isDhcp) device.ipv4Address else newIp,
+                        newIp = targetIp,
                         newSubnetMask = wifiInfo.value.subnetMask.ifEmpty { "255.255.255.0" },
                         newGateway = wifiInfo.value.gateway.ifEmpty { "192.168.1.1" },
-                        newPort = if (device.httpPort > 0) device.httpPort else 80,
+                        newPort = defaultSdkPort(device),
                         isDhcp = isDhcp,
                         currentPassword = newPassword
                     )
-                    applyNetworkConfig(device, payload)
+                    val configResult = configureNetworkFor(activeDevice, payload)
+                    if (configResult.isSuccess) {
+                        activeDevice = activeDevice.copy(
+                            ipv4Address = targetIp,
+                            ipv4SubnetMask = payload.newSubnetMask,
+                            ipv4Gateway = payload.newGateway,
+                            isDhcpEnabled = isDhcp
+                        )
+                        scannerManager.updateDeviceState(device, activeDevice)
+                        notes.add("Đổi IP: ${configResult.getOrNull()}")
+                    } else {
+                        notes.add("Đổi IP thất bại: ${configResult.exceptionOrNull()?.message}")
+                    }
                 }
 
-                // Sync phone time to device
                 if (syncTime) {
-                    kotlinx.coroutines.delay(400)
-                    cameraConfigService.syncCameraTimeToPhone(device, "admin", newPassword)
+                    kotlinx.coroutines.delay(500)
+                    val timeRes = cameraConfigService.syncCameraTimeToPhone(activeDevice, "admin", newPassword)
+                    if (timeRes.isFailure) notes.add("Chưa đồng bộ được giờ: ${timeRes.exceptionOrNull()?.message}")
                 }
-
-                kotlinx.coroutines.delay(1000)
-                startScanning()
-            }.onFailure { err ->
-                _userMessage.value = "Kích hoạt thất bại: ${err.message}"
+                _userMessage.value = notes.joinToString("\n")
+                reported = true
+                onResult?.invoke(true, notes.joinToString("\n"))
             }
+            if (!reported) onResult?.invoke(false, "Kích hoạt chưa hoàn tất, vui lòng thử lại")
+            refreshAfterChange()
         }
     }
 
@@ -512,63 +701,86 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             if (targets.isEmpty()) return@launch
-            var successCount = 0
-            var failCount = 0
             val total = targets.size
-            _userMessage.value = "Đang kích hoạt hàng loạt $total thiết bị..."
+            var successCount = 0
+            val failed = mutableListOf<String>()
+            val ipFailed = mutableListOf<String>()
 
-            val prefix = startIp.substringBeforeLast(".", "192.168.1.") + "."
-            val baseNum = startIp.substringAfterLast(".", "201").toIntOrNull() ?: 201
+            val prefix = startIp.trim().substringBeforeLast(".", "192.168.1") + "."
+            val baseNum = (startIp.trim().substringAfterLast(".", "201").toIntOrNull() ?: 201).coerceIn(1, 254)
+            // Bỏ qua IP đã có thiết bị/điện thoại/gateway; không bao giờ vượt quá .254
+            val occupied = occupiedOctetsIn(prefix).toMutableSet()
+            var nextOctet = baseNum
+            fun nextFreeIp(): String? {
+                while (nextOctet <= 254 && nextOctet in occupied) nextOctet++
+                if (nextOctet > 254) return null
+                val octet = nextOctet++
+                occupied.add(octet)
+                return "$prefix$octet"
+            }
 
-            for ((idx, dev) in targets.withIndex()) {
-                val targetIp = "$prefix${baseNum + idx}"
-                val res = when (dev.brand) {
-                    DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                        dahuaConfigurator.activateDevice(dev.macAddress, dev.ipv4Address, password, email)
+            busy {
+                for ((idx, dev) in targets.withIndex()) {
+                    _userMessage.value = "Kích hoạt ${idx + 1}/$total: ${dev.ipv4Address}..."
+                    val res = activateFor(dev, password, email)
+                    if (res.isFailure) {
+                        failed.add("${dev.ipv4Address}: ${res.exceptionOrNull()?.message}")
+                        continue
                     }
-                    else -> {
-                        hikvisionConfigurator.activateDevice(dev.macAddress, dev.ipv4Address, password)
-                    }
-                }
-
-                if (res.isSuccess) {
                     successCount++
-                    // Immediately re-assign IP sequentially to avoid collision
-                    kotlinx.coroutines.delay(600)
-                    val payload = NetworkConfigPayload(
-                        macAddress = dev.macAddress,
-                        newIp = if (isDhcp) dev.ipv4Address else targetIp,
-                        newSubnetMask = wifiInfo.value.subnetMask.ifEmpty { "255.255.255.0" },
-                        newGateway = wifiInfo.value.gateway.ifEmpty { "192.168.1.1" },
-                        newPort = if (dev.httpPort > 0) dev.httpPort else 80,
-                        isDhcp = isDhcp,
-                        currentPassword = password
-                    )
-                    applyNetworkConfig(dev, payload)
-                    cameraConfigService.syncCameraTimeToPhone(dev, "admin", password)
-                } else {
-                    failCount++
+                    var currentDev = dev.copy(isActivated = true)
+                    scannerManager.updateDeviceState(dev, currentDev)
+
+                    // Đổi IP lần lượt để tránh trùng IP 192.168.1.108 / .64 mặc định
+                    val targetIp = if (isDhcp) dev.ipv4Address else nextFreeIp()
+                    if (targetIp == null) {
+                        ipFailed.add("${dev.ipv4Address}: Hết IP trống trong dải (tối đa .254)")
+                    } else if (isDhcp || dev.ipv4Address != targetIp) {
+                        kotlinx.coroutines.delay(800)
+                        val payload = NetworkConfigPayload(
+                            macAddress = dev.macAddress,
+                            newIp = targetIp,
+                            newSubnetMask = wifiInfo.value.subnetMask.ifEmpty { "255.255.255.0" },
+                            newGateway = wifiInfo.value.gateway.ifEmpty { "192.168.1.1" },
+                            newPort = defaultSdkPort(dev),
+                            isDhcp = isDhcp,
+                            currentPassword = password
+                        )
+                        val cfg = configureNetworkFor(currentDev, payload)
+                        if (cfg.isSuccess) {
+                            currentDev = currentDev.copy(
+                                ipv4Address = targetIp,
+                                ipv4SubnetMask = payload.newSubnetMask,
+                                ipv4Gateway = payload.newGateway,
+                                isDhcpEnabled = isDhcp
+                            )
+                            scannerManager.updateDeviceState(dev, currentDev)
+                        } else {
+                            ipFailed.add("${dev.ipv4Address}: ${cfg.exceptionOrNull()?.message}")
+                        }
+                    }
+                    cameraConfigService.syncCameraTimeToPhone(currentDev, "admin", password)
                 }
             }
 
-            _userMessage.value = "Khởi tạo hoàn tất: $successCount thành công, $failCount thất bại"
+            _userMessage.value = buildString {
+                append("Kích hoạt: $successCount/$total thành công")
+                if (failed.isNotEmpty()) append("\nLỗi kích hoạt:\n").append(failed.joinToString("\n"))
+                if (ipFailed.isNotEmpty()) append("\nLỗi đổi IP:\n").append(ipFailed.joinToString("\n"))
+            }
             closeBatchActivationDialog()
-            kotlinx.coroutines.delay(1000)
-            startScanning()
+            refreshAfterChange()
         }
     }
 
     fun rebootDevice(device: CameraDevice, password: String) {
         viewModelScope.launch {
-            val result = when (device.brand) {
-                DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                    dahuaConfigurator.rebootDevice(device, password)
-                }
-                else -> {
-                    hikvisionConfigurator.rebootDevice(device, password)
+            val result = busy {
+                when (device.brand) {
+                    DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> dahuaConfigurator.rebootDevice(device, password)
+                    else -> hikvisionConfigurator.rebootDevice(device, password)
                 }
             }
-
             result.onSuccess { msg ->
                 _userMessage.value = msg
                 closeRebootDialog()
@@ -587,9 +799,13 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveSiteProject(project: SiteProject) {
         viewModelScope.launch {
-            siteProjectRepository.saveProject(project)
+            val result = siteProjectRepository.saveProject(project)
             loadSiteProjects()
-            _userMessage.value = "Đã lưu công trình: ${project.siteName}"
+            _userMessage.value = if (result.isSuccess) {
+                "Đã lưu công trình: ${project.siteName}"
+            } else {
+                "Lưu công trình thất bại: ${result.exceptionOrNull()?.message}"
+            }
         }
     }
 
@@ -612,21 +828,23 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _userMessage.value = "Đã đăng xuất tài khoản Google"
     }
 
-    fun syncAllToGoogleCloud(): Intent? {
-        var intent: Intent? = null
+    /** Tạo file sao lưu ở luồng nền rồi phát Intent chia sẻ qua [shareIntent] (không chặn luồng UI). */
+    fun syncAllToGoogleCloud(chooserTitle: String = "Sao lưu dự án lên Google Drive") {
         viewModelScope.launch {
-            val backupJson = siteProjectRepository.exportAllProjectsJson()
-            googleAuthManager.markSynced()
-            _userMessage.value = "Đã đồng bộ ${_siteProjects.value.size} dự án lên Google Cloud!"
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val backupJson = siteProjectRepository.exportAllProjectsJson()
+                    googleAuthManager.shareBackupToGoogleDrive(backupJson)
+                }
+            }
+            result.onSuccess { intent ->
+                googleAuthManager.markSynced()
+                _shareIntent.tryEmit(Intent.createChooser(intent, chooserTitle))
+                _userMessage.value = "Đã tạo bản sao lưu ${_siteProjects.value.size} dự án, chọn Google Drive để lưu"
+            }.onFailure { err ->
+                _userMessage.value = "Sao lưu thất bại: ${err.message}"
+            }
         }
-        val backupJson = runCatching {
-            kotlinx.coroutines.runBlocking { siteProjectRepository.exportAllProjectsJson() }
-        }.getOrNull()
-
-        if (backupJson != null) {
-            intent = googleAuthManager.shareBackupToGoogleDrive(backupJson)
-        }
-        return intent
     }
 
     fun restoreBackupFromJson(jsonStr: String) {
@@ -657,6 +875,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
+        /** Chu kỳ quét tự động */
+        private const val AUTO_SCAN_INTERVAL_MS = 15_000L
+        /** Cứ mỗi bao nhiêu lượt quét tự động thì dò cổng toàn dải 1 lần (~1 phút) */
+        private const val FULL_SCAN_EVERY = 4
+
         fun ipToLong(ip: String): Long {
             val parts = ip.trim().split(".")
             if (parts.size != 4) return Long.MAX_VALUE
