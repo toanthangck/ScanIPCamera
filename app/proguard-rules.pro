@@ -41,3 +41,9 @@
 -dontwarn java.lang.invoke.**
 -dontwarn javax.jmdns.**
 -dontwarn com.hikvision.wifi.**
+
+# Tink (androidx.security-crypto) tham chiếu chú thích errorprone chỉ dùng lúc biên dịch
+-dontwarn com.google.errorprone.annotations.**
+
+# Model Gson của tính năng DDNS (đọc/ghi theo tên trường)
+-keep class com.scanipcamera.app.data.ddns.** { *; }

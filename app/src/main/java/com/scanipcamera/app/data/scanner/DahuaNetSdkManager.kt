@@ -523,6 +523,97 @@ object DahuaNetSdkManager {
         }
     }
 
+    // ------------------------------------------------------------------ DDNS
+
+    private fun loginFailure(): Exception =
+        Exception("Đăng nhập đầu ghi thất bại: ${describeError(lastErrorCode())}")
+
+    /** Đăng nhập thử rồi đăng xuất ngay (kiểm tra tài khoản/mật khẩu đầu ghi). */
+    suspend fun checkLogin(ip: String, port: Int, user: String, pass: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val h = login(ip, port, user, pass)
+        if (h == 0L) Result.failure(loginFailure()) else { logout(h); Result.success(Unit) }
+    }
+
+    /** Đọc các mục DDNS của đầu ghi (ưu tiên cấu hình JSON, lỗi thì dùng struct SDK_DEV_MULTI_DDNS). */
+    suspend fun getDdnsConfig(ip: String, port: Int, user: String, pass: String): Result<List<com.scanipcamera.app.data.ddns.DahuaDdnsSettings>> =
+        withContext(Dispatchers.IO) {
+            val h = login(ip, port, user, pass)
+            if (h == 0L) return@withContext Result.failure(loginFailure())
+            try {
+                val list = readDdnsJson(h)?.let { com.scanipcamera.app.data.ddns.DahuaDdnsJson.read(it) }
+                    ?: readDdnsStruct(h)?.let { cfg -> structEntries(cfg).map { toSettings(it) } }
+                    ?: return@withContext Result.failure(Exception("Đầu ghi không trả về cấu hình DDNS (mã lỗi ${lastErrorCode()})"))
+                Result.success(list)
+            } catch (t: Throwable) {
+                Result.failure(Exception("Lỗi đọc DDNS: ${t.message}"))
+            } finally { logout(h) }
+        }
+
+    /** Ghi một mục DDNS (theo [s].serverType) rồi đọc lại để xác nhận; các mục khác giữ nguyên. */
+    suspend fun setDdnsConfig(ip: String, port: Int, user: String, pass: String, s: com.scanipcamera.app.data.ddns.DahuaDdnsSettings): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val h = login(ip, port, user, pass)
+            if (h == 0L) return@withContext Result.failure(loginFailure())
+            try {
+                fun applied(list: List<com.scanipcamera.app.data.ddns.DahuaDdnsSettings>) = list.any {
+                    it.enabled && it.serverHost.equals(s.serverHost, true) && it.domain.equals(s.domain, true) && it.username == s.username
+                }
+                // 1) JSON
+                val json = readDdnsJson(h)
+                if (json != null) {
+                    val table = com.scanipcamera.app.data.ddns.DahuaDdnsJson.apply(json, s).toCharArray()
+                    val err: Int? = 0
+                    val restart: Int? = 0
+                    val ok = INetSDK.SetNewDevConfig(h, "DDNS", -1, table, table.size.toLong(), err, restart, 5000)
+                    if (ok && readDdnsJson(h)?.let { applied(com.scanipcamera.app.data.ddns.DahuaDdnsJson.read(it)) } == true) {
+                        return@withContext Result.success(Unit)
+                    }
+                    Log.w(TAG, "SetNewDevConfig DDNS ok=$ok err=${lastErrorCode()}, thử struct")
+                }
+                // 2) Struct
+                val cfg = readDdnsStruct(h) ?: return@withContext Result.failure(Exception("Đầu ghi không hỗ trợ đọc cấu hình DDNS (mã lỗi ${lastErrorCode()})"))
+                val entries = structEntries(cfg)
+                val target = entries.firstOrNull { b(it.szServerType) == s.serverType }
+                    ?: entries.firstOrNull { b(it.szServerType) != com.scanipcamera.app.data.ddns.DahuaDdnsJson.PRIVATE_TYPE }
+                    ?: return@withContext Result.failure(Exception("Đầu ghi này không cho nhập máy chủ DDNS riêng"))
+                target.bEnable = s.enabled
+                putString(target.szServerIp, s.serverHost)
+                target.dwServerPort = s.serverPort
+                putString(target.szDomainName, s.domain)
+                putString(target.szUserName, s.username)
+                putString(target.szUserPsw, s.password)
+                val ok2 = INetSDK.SetDevConfig(h, FinalVar.SDK_DEV_MULTI_DDNS, -1, arrayOf<Any>(cfg), 5000)
+                if (!ok2) return@withContext Result.failure(Exception("Ghi cấu hình DDNS thất bại (mã lỗi ${lastErrorCode()})"))
+                val verify = readDdnsStruct(h)?.let { c -> structEntries(c).map { toSettings(it) } }.orEmpty()
+                if (applied(verify)) Result.success(Unit)
+                else Result.failure(Exception("Đầu ghi nhận lệnh nhưng cấu hình DDNS không thay đổi"))
+            } catch (t: Throwable) {
+                Result.failure(Exception("Lỗi ghi DDNS: ${t.message}"))
+            } finally { logout(h) }
+        }
+
+    private fun readDdnsJson(h: Long): String? = try {
+        val buf = CharArray(64 * 1024)
+        val err: Int? = 0
+        if (INetSDK.GetNewDevConfig(h, "DDNS", -1, buf, buf.size, err, 5000)) String(buf).trimEnd(Char(0)).takeIf { it.contains("table") } else null
+    } catch (t: Throwable) { null }
+
+    private fun readDdnsStruct(h: Long): com.company.NetSDK.SDKDEV_MULTI_DDNS_CFG? = try {
+        val cfg = com.company.NetSDK.SDKDEV_MULTI_DDNS_CFG()
+        val ret: Int? = 0
+        if (INetSDK.GetDevConfig(h, FinalVar.SDK_DEV_MULTI_DDNS, -1, arrayOf<Any>(cfg), ret, 5000)) cfg else null
+    } catch (t: Throwable) { null }
+
+    private fun structEntries(cfg: com.company.NetSDK.SDKDEV_MULTI_DDNS_CFG) =
+        (0 until cfg.dwDdnsServerNum.coerceAtMost(cfg.struDdnsServer?.size ?: 0)).map { cfg.struDdnsServer[it] }
+
+    private fun b(x: ByteArray?): String = x?.let { String(it, Charsets.UTF_8).substringBefore(Char(0)) } ?: ""
+
+    private fun toSettings(d: com.company.NetSDK.SDK_DDNS_SERVER_CFG) = com.scanipcamera.app.data.ddns.DahuaDdnsSettings(
+        enabled = d.bEnable, serverType = b(d.szServerType), serverHost = b(d.szServerIp), serverPort = d.dwServerPort,
+        domain = b(d.szDomainName), username = b(d.szUserName), password = b(d.szUserPsw)
+    )
+
     suspend fun rebootDevice(
         ip: String,
         port: Int = 37777,
