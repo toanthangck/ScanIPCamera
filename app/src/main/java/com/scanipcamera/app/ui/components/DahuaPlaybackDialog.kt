@@ -41,8 +41,16 @@ import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.player.DahuaPlaybackManager
 import com.scanipcamera.app.ui.theme.SuccessGreen
 import com.scanipcamera.app.ui.theme.WarningAmber
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -115,6 +123,10 @@ fun DahuaPlaybackDialog(
         }
     }
 
+    // Chỉ một thao tác đăng nhập/phát SDK tại một thời điểm (tránh rò rỉ handle khi gọi chồng chéo)
+    val sdkMutex = remember { Mutex() }
+    val playJobState = remember { mutableStateOf<Job?>(null) }
+
     fun startPlaybackFromCurrentTime() {
         val sv = surfaceViewRef ?: return
         isConnecting = true
@@ -122,7 +134,9 @@ fun DahuaPlaybackDialog(
         isPaused = false
         currentSpeedText = "1x"
 
-        coroutineScope.launch {
+        playJobState.value?.cancel()
+        playJobState.value = coroutineScope.launch {
+          sdkMutex.withLock {
             val port = if (device.sdkPort > 0) device.sdkPort else 37777
             val loggedIn = if (!playbackManager.isLoggedIn) {
                 val loginRes = playbackManager.login(device.ipv4Address, port, username, password)
@@ -145,7 +159,14 @@ fun DahuaPlaybackDialog(
                 val startTime = makeNetTime(startH, startM, startS)
                 val endTime = makeNetTime(23, 59, 59)
 
-                val ok = playbackManager.startPlayback(selectedChannel, startTime, endTime, sv)
+                val ok = withContext(NonCancellable) {
+                    playbackManager.startPlayback(selectedChannel, startTime, endTime, sv)
+                }
+                if (!isActive) {
+                    // Bị huỷ (tua / đổi ngày / surface bị huỷ) trong lúc đang mở: dừng phiên vừa mở
+                    if (ok) withContext(NonCancellable) { playbackManager.stopPlayback() }
+                    return@withLock
+                }
                 isConnecting = false
                 isPlaying = ok
                 if (!ok) {
@@ -154,37 +175,49 @@ fun DahuaPlaybackDialog(
                     )
                 }
             }
+          }
         }
     }
 
-    fun loadCalendarForMonth(year: Int, month: Int) {
-        coroutineScope.launch {
-            isLoadingCalendar = true
-            val port = if (device.sdkPort > 0) device.sdkPort else 37777
-            val days = playbackManager.queryRecordedDaysInMonth(
-                ip = device.ipv4Address,
-                port = port,
-                username = username,
-                password = password,
-                channel = selectedChannel,
-                year = year,
-                month = month
-            )
-            recordedDays = days
-            isLoadingCalendar = false
+    // Đăng xuất SDK khi dialog rời khỏi composition - chạy nền, không chặn UI
+    DisposableEffect(Unit) {
+        onDispose {
+            playJobState.value?.cancel()
+            CoroutineScope(Dispatchers.IO).launch {
+                sdkMutex.withLock { playbackManager.logoutSync() }
+            }
         }
     }
 
-    // Auto query calendar on month or channel change
+    // Auto query calendar on month or channel change.
+    // Chạy trực tiếp trong LaunchedEffect để truy vấn cũ bị huỷ khi đổi tháng/kênh (tránh kết quả về sai thứ tự)
     LaunchedEffect(selectedYear, selectedMonth, selectedChannel) {
-        loadCalendarForMonth(selectedYear, selectedMonth)
+        isLoadingCalendar = true
+        val port = if (device.sdkPort > 0) device.sdkPort else 37777
+        val days = playbackManager.queryRecordedDaysInMonth(
+            ip = device.ipv4Address,
+            port = port,
+            username = username,
+            password = password,
+            channel = selectedChannel,
+            year = selectedYear,
+            month = selectedMonth
+        )
+        recordedDays = days
+        isLoadingCalendar = false
     }
 
-    // Keep updating currentSecOfDay while playing
+    // Keep updating currentSecOfDay while playing (theo thời gian OSD thực của luồng để đúng khi tua nhanh/chậm)
     LaunchedEffect(isPlaying, isPaused, isDraggingSlider) {
         while (isPlaying && !isPaused && !isDraggingSlider) {
             delay(1000)
-            currentSecOfDay = (currentSecOfDay + 1).coerceAtMost(86399)
+            val osd = playbackManager.getOsdTime()
+            val osdSec = osd?.takeIf { it.dwYear > 0 }?.let { (it.dwHour * 3600 + it.dwMinute * 60 + it.dwSecond).toInt() }
+            currentSecOfDay = if (osdSec != null && osdSec in 0..86399) {
+                osdSec
+            } else {
+                (currentSecOfDay + 1).coerceAtMost(86399)
+            }
         }
     }
 
@@ -193,7 +226,7 @@ fun DahuaPlaybackDialog(
 
     Dialog(
         onDismissRequest = {
-            playbackManager.logoutSync()
+            // Dừng phát / đăng xuất được xử lý trong DisposableEffect (chạy nền)
             onDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -257,7 +290,6 @@ fun DahuaPlaybackDialog(
                     }
                     IconButton(
                         onClick = {
-                            playbackManager.logoutSync()
                             onDismiss()
                         },
                         modifier = Modifier.size(32.dp)
@@ -285,14 +317,18 @@ fun DahuaPlaybackDialog(
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(holder: SurfaceHolder) {
                                         surfaceViewRef = this@apply
-                                        playbackManager.initSurface(this@apply)
                                         startPlaybackFromCurrentTime()
                                     }
 
                                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
                                     override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        playbackManager.stopPlaybackSync()
+                                        if (surfaceViewRef === this@apply) surfaceViewRef = null
+                                        playJobState.value?.cancel()
+                                        // Nếu đang mở phiên phát, job bị huỷ sẽ tự dừng sau khi startPlayback trả về
+                                        if (sdkMutex.tryLock()) {
+                                            try { playbackManager.stopPlaybackSync() } finally { sdkMutex.unlock() }
+                                        }
                                     }
                                 })
                             }
@@ -482,7 +518,7 @@ fun DahuaPlaybackDialog(
                             onClick = {
                                 coroutineScope.launch {
                                     val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                    val storageDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "ScanIPCamera")
+                                    val storageDir = mediaOutputDir(context, Environment.DIRECTORY_PICTURES)
                                     val picFile = File(storageDir, "Playback_${device.ipv4Address}_${timeStamp}.jpg")
                                     val ok = playbackManager.captureSnapshot(picFile)
                                     if (ok) {
@@ -512,7 +548,7 @@ fun DahuaPlaybackDialog(
                                     downloadStatusText = "Đang tải đoạn video..."
 
                                     val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                                    val moviesDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "ScanIPCamera")
+                                    val moviesDir = mediaOutputDir(context, Environment.DIRECTORY_MOVIES)
                                     val recFile = File(moviesDir, "Record_CH${selectedChannel + 1}_${timeStamp}.dav")
 
                                     val startH = currentSecOfDay / 3600
@@ -601,7 +637,6 @@ fun DahuaPlaybackDialog(
                                     onClick = {
                                         selectedChannel = ch
                                         startPlaybackFromCurrentTime()
-                                        loadCalendarForMonth(selectedYear, selectedMonth)
                                     },
                                     shape = shapes.small,
                                     label = { Text("CH ${ch + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (isChSelected) FontWeight.Bold else FontWeight.Normal) }
@@ -686,7 +721,7 @@ fun DahuaPlaybackDialog(
                                             } else {
                                                 selectedMonth -= 1
                                             }
-                                            loadCalendarForMonth(selectedYear, selectedMonth)
+                                            selectedDay = selectedDay.coerceAtMost(daysInMonth(selectedYear, selectedMonth))
                                         },
                                         onNextMonth = {
                                             if (selectedMonth == 12) {
@@ -695,7 +730,7 @@ fun DahuaPlaybackDialog(
                                             } else {
                                                 selectedMonth += 1
                                             }
-                                            loadCalendarForMonth(selectedYear, selectedMonth)
+                                            selectedDay = selectedDay.coerceAtMost(daysInMonth(selectedYear, selectedMonth))
                                         },
                                         onSelectDay = { day ->
                                             selectedDay = day
@@ -767,6 +802,15 @@ fun DahuaPlaybackDialog(
         }
     }
 }
+
+/** Số ngày trong tháng (month: 1..12) */
+private fun daysInMonth(year: Int, month: Int): Int =
+    Calendar.getInstance().apply {
+        clear()
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }.getActualMaximum(Calendar.DAY_OF_MONTH)
 
 @Composable
 private fun MonthRecordCalendar(

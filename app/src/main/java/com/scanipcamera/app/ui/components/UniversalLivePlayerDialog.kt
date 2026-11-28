@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.media.MediaScannerConnection
+import android.os.Build
 import android.os.Environment
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -58,8 +59,16 @@ import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.RtspHelper
 import com.scanipcamera.app.data.model.RtspStreamInfo
 import com.scanipcamera.app.data.player.DahuaLivePlayerManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -86,10 +95,12 @@ fun UniversalLivePlayerDialog(
     var passwordVisible by remember { mutableStateOf(false) }
 
     val isDahuaHardware = remember(device) {
-        device.brand == DeviceBrand.DAHUA ||
-        device.brand == DeviceBrand.KBVISION ||
-        device.brand == DeviceBrand.IMOU ||
-        device.sdkPort == 37777
+        device.brand != DeviceBrand.HIKVISION &&
+        device.brand != DeviceBrand.EZVIZ &&
+        (device.brand == DeviceBrand.DAHUA ||
+         device.brand == DeviceBrand.KBVISION ||
+         device.brand == DeviceBrand.IMOU ||
+         device.sdkPort == 37777)
     }
 
     var selectedChannel by remember { mutableIntStateOf(0) }
@@ -115,12 +126,18 @@ fun UniversalLivePlayerDialog(
     var isFullscreen by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
 
+    // Chỉ một phiên đăng nhập/phát SDK tại một thời điểm (tránh rò rỉ login handle khi gọi chồng chéo)
+    val sdkMutex = remember { Mutex() }
+    val playJobState = remember { mutableStateOf<Job?>(null) }
+
     fun playSdkStream(channel: Int, subStream: Boolean) {
         val sv = surfaceViewRef ?: return
         isConnecting = true
         errorMessage = null
 
-        coroutineScope.launch {
+        playJobState.value?.cancel()
+        playJobState.value = coroutineScope.launch {
+          sdkMutex.withLock {
             val port = if (device.sdkPort > 0) device.sdkPort else 37777
             val loggedIn = if (!dahuaPlayer.isLoggedIn) {
                 val loginRes = dahuaPlayer.login(device.ipv4Address, port, username, password)
@@ -137,12 +154,28 @@ fun UniversalLivePlayerDialog(
             } else true
 
             if (loggedIn) {
-                val started = dahuaPlayer.startPlay(channel, subStream, sv)
+                val started = withContext(NonCancellable) { dahuaPlayer.startPlay(channel, subStream, sv) }
+                if (!isActive) {
+                    // Bị huỷ (đổi kênh / surface bị huỷ) trong lúc đang mở luồng: dừng luồng vừa mở
+                    if (started) withContext(NonCancellable + Dispatchers.IO) { dahuaPlayer.stopPlay() }
+                    return@withLock
+                }
                 isConnecting = false
                 isPlaying = started
                 if (!started) {
                     errorMessage = "Không thể phát kênh ${channel + 1} qua SDK lõi. Vui lòng kiểm tra mật khẩu hoặc thử mở bằng VLC."
                 }
+            }
+          }
+        }
+    }
+
+    // Đăng xuất SDK khi dialog rời khỏi composition (đóng, chuyển sang Xem lại, ...) - chạy nền, không chặn UI
+    DisposableEffect(Unit) {
+        onDispose {
+            playJobState.value?.cancel()
+            CoroutineScope(Dispatchers.IO).launch {
+                sdkMutex.withLock { dahuaPlayer.logout() }
             }
         }
     }
@@ -150,12 +183,11 @@ fun UniversalLivePlayerDialog(
     fun takeSnapshot() {
         coroutineScope.launch {
             try {
-                val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-                val appDir = File(picturesDir, "ScanIPCamera")
+                val appDir = mediaOutputDir(context, Environment.DIRECTORY_PICTURES)
                 if (!appDir.exists()) appDir.mkdirs()
                 val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                 val file = File(appDir, "LIVE_${device.ipv4Address.replace('.', '_')}_CH${selectedChannel + 1}_$timeStamp.jpg")
-                val success = dahuaPlayer.captureSnapshot(file)
+                val success = withContext(Dispatchers.IO) { dahuaPlayer.captureSnapshot(file) }
                 if (success) {
                     MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
                     Toast.makeText(context, "Đã lưu ảnh: ${file.name}", Toast.LENGTH_SHORT).show()
@@ -238,10 +270,7 @@ fun UniversalLivePlayerDialog(
 
     Dialog(
         onDismissRequest = {
-            try {
-                dahuaPlayer.stopPlay()
-                dahuaPlayer.logout()
-            } catch (_: Exception) {}
+            // Việc dừng phát / đăng xuất SDK được xử lý trong DisposableEffect (chạy nền)
             onDismiss()
         },
         properties = DialogProperties(
@@ -280,14 +309,22 @@ fun UniversalLivePlayerDialog(
                     AndroidView(
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
-                                surfaceViewRef = this
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(h: SurfaceHolder) {
+                                        surfaceViewRef = this@apply
                                         playSdkStream(selectedChannel, isSubStream)
                                     }
                                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h1: Int) {}
                                     override fun surfaceDestroyed(h: SurfaceHolder) {
-                                        dahuaPlayer.stopPlay()
+                                        // Chỉ dừng khi surface bị huỷ là surface đang phát (tránh dừng nhầm khi chuyển Fullscreen)
+                                        if (surfaceViewRef === this@apply) {
+                                            surfaceViewRef = null
+                                            playJobState.value?.cancel()
+                                            // Nếu đang mở luồng, job bị huỷ sẽ tự dừng luồng sau khi startPlay trả về
+                                            if (sdkMutex.tryLock()) {
+                                                try { dahuaPlayer.stopPlay() } finally { sdkMutex.unlock() }
+                                            }
+                                        }
                                     }
                                 })
                             }
@@ -622,7 +659,7 @@ fun UniversalLivePlayerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${device.ipv4Address} • SDK: ${if (device.sdkPort > 0) device.sdkPort else 37777}${if (device.serialNumber.isNotBlank()) " • SN: ${device.serialNumber}" else ""}",
+                                    text = "${device.ipv4Address} • SDK: ${if (device.sdkPort > 0) device.sdkPort else (if (device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ) 8000 else 37777)}${if (device.serialNumber.isNotBlank()) " • SN: ${device.serialNumber}" else ""}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = colorScheme.onSurfaceVariant
@@ -632,10 +669,6 @@ fun UniversalLivePlayerDialog(
 
                         IconButton(
                             onClick = {
-                                try {
-                                    dahuaPlayer.stopPlay()
-                                    dahuaPlayer.logout()
-                                } catch (_: Exception) {}
                                 onDismiss()
                             },
                             modifier = Modifier.size(32.dp)
@@ -660,14 +693,22 @@ fun UniversalLivePlayerDialog(
                         AndroidView(
                             factory = { ctx ->
                                 SurfaceView(ctx).apply {
-                                    surfaceViewRef = this
                                     holder.addCallback(object : SurfaceHolder.Callback {
                                         override fun surfaceCreated(h: SurfaceHolder) {
+                                            surfaceViewRef = this@apply
                                             playSdkStream(selectedChannel, isSubStream)
                                         }
                                         override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h1: Int) {}
                                         override fun surfaceDestroyed(h: SurfaceHolder) {
-                                            dahuaPlayer.stopPlay()
+                                            // Chỉ dừng khi surface bị huỷ là surface đang phát (tránh dừng nhầm khi chuyển Fullscreen)
+                                            if (surfaceViewRef === this@apply) {
+                                                surfaceViewRef = null
+                                                playJobState.value?.cancel()
+                                                // Nếu đang mở luồng, job bị huỷ sẽ tự dừng luồng sau khi startPlay trả về
+                                                if (sdkMutex.tryLock()) {
+                                                    try { dahuaPlayer.stopPlay() } finally { sdkMutex.unlock() }
+                                                }
+                                            }
                                         }
                                     })
                                 }
@@ -1019,6 +1060,18 @@ fun UniversalLivePlayerDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * Thư mục lưu ảnh/video. Android 11+ (R) cho phép ghi trực tiếp vào thư mục công khai;
+ * các bản cũ hơn (không có quyền ghi bộ nhớ ngoài / scoped storage API 29) dùng thư mục riêng của ứng dụng.
+ */
+internal fun mediaOutputDir(context: Context, type: String): File {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        File(Environment.getExternalStoragePublicDirectory(type), "ScanIPCamera")
+    } else {
+        File(context.getExternalFilesDir(type) ?: context.filesDir, "ScanIPCamera")
     }
 }
 
