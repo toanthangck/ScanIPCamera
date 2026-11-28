@@ -1,0 +1,117 @@
+package com.scanipcamera.app.data.ddns
+
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+
+class CamDdnsApiTest {
+    private lateinit var server: MockWebServer
+    private var token: String? = "t"
+    private lateinit var api: CamDdnsApi
+
+    private val meJson = """{"id":7,"username":"trung","email":"trung@x.vn","full_name":"Trung","role":"user","is_active":true,"api_token":"zz","created_at":"2026-01-01T00:00:00"}"""
+
+    @Before fun setUp() {
+        server = MockWebServer(); server.start()
+        api = CamDdnsApi(baseUrl = server.url("/").toString().trimEnd('/'), tokenProvider = { token })
+    }
+    @After fun tearDown() = server.shutdown()
+
+    private fun json(code: Int, body: String) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
+
+    @Test fun login_success_returns_token() = runTest {
+        server.enqueue(json(200, """{"access_token":"abc","token_type":"bearer","role":"user","username":"trung"}"""))
+        server.enqueue(json(200, meJson))
+        val r = api.loginPassword("trung", "pw") as LoginOutcome.Success
+        assertEquals("abc", r.token)
+        assertEquals("trung@x.vn", r.user.email)
+        val loginReq = server.takeRequest()
+        assertEquals("/api/auth/login", loginReq.path)
+        assertTrue(loginReq.body.readUtf8().contains("\"remember_me\":true"))
+        assertEquals("Bearer abc", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test fun login_twofa_returns_ticket() = runTest {
+        server.enqueue(json(200, """{"need_2fa":true,"ticket":"tk","username":"trung"}"""))
+        val r = api.loginPassword("trung", "pw")
+        assertEquals(LoginOutcome.NeedTwoFa("tk"), r)
+    }
+
+    @Test fun google_login_sends_credential() = runTest {
+        server.enqueue(json(200, """{"access_token":"g","token_type":"bearer","role":"user","username":"trung"}"""))
+        server.enqueue(json(200, meJson))
+        val r = api.loginGoogle("idtok") as LoginOutcome.Success
+        assertEquals("g", r.token)
+        val req = server.takeRequest()
+        assertEquals("/api/auth/google-login", req.path)
+        assertTrue(req.body.readUtf8().contains("\"credential\":\"idtok\""))
+    }
+
+    @Test fun create_sends_snake_case_body() = runTest {
+        server.enqueue(json(200, """{"id":5,"subdomain_prefix":"nhaanhhung","full_domain":"nhaanhhung.cameratuson.com","current_ip":"0.0.0.0","status":"active","ddns_username":"nhaanhhung","ddns_password":"p1","notes":"SN:X","root_domain":{"id":2,"domain":"cameratuson.com","is_active":true}}"""))
+        val sub = api.createSubdomain(SubdomainCreate(subdomainPrefix = "nhaanhhung", rootDomainId = 2, initialIp = null, customerName = "Anh Hùng", customerPhone = null, deviceModel = "DHI-XVR4108", notes = "SN:X", checkPorts = "37777,80"))
+        assertEquals("nhaanhhung.cameratuson.com", sub.fullDomain)
+        assertEquals("p1", sub.ddnsPassword)
+        val req = server.takeRequest()
+        assertEquals("Bearer t", req.getHeader("Authorization"))
+        val body = req.body.readUtf8()
+        assertTrue(body, body.contains("\"subdomain_prefix\":\"nhaanhhung\""))
+        assertTrue(body, body.contains("\"root_domain_id\":2"))
+        assertTrue(body, body.contains("\"check_ports\":\"37777,80\""))
+    }
+
+    @Test fun create_conflict_maps_detail() = runTest {
+        server.enqueue(json(400, """{"detail":"Tên miền 'a.b' đã được đăng ký bởi người khác"}"""))
+        try { api.createSubdomain(SubdomainCreate("abc", 1)); fail() }
+        catch (e: DdnsApiException) { assertEquals(400, e.httpCode); assertEquals("Tên miền 'a.b' đã được đăng ký bởi người khác", e.message) }
+    }
+
+    @Test fun validation_error_array_detail() = runTest {
+        server.enqueue(json(422, """{"detail":[{"type":"missing","loc":["body","x"],"msg":"Field required"}]}"""))
+        try { api.rootDomains(); fail() } catch (e: DdnsApiException) { assertEquals("Field required", e.message) }
+    }
+
+    @Test fun unauthorized_throws_auth() = runTest {
+        server.enqueue(json(401, """{"detail":"Chưa đăng nhập hoặc phiên làm việc đã hết hạn"}"""))
+        try { api.listSubdomains(); fail() } catch (e: DdnsAuthException) { }
+    }
+
+    @Test fun login_wrong_password_is_api_error_not_auth() = runTest {
+        server.enqueue(json(401, """{"detail":"Tên đăng nhập hoặc mật khẩu không chính xác"}"""))
+        try { api.loginPassword("a", "b"); fail() } catch (e: DdnsApiException) { assertEquals("Tên đăng nhập hoặc mật khẩu không chính xác", e.message) }
+    }
+
+    @Test fun root_domains_parse() = runTest {
+        server.enqueue(json(200, """[{"id":1,"domain":"cameratrungthuc.com","is_active":true,"is_primary":true},{"id":2,"domain":"cameratuson.com","is_active":true,"is_primary":false}]"""))
+        val d = api.rootDomains()
+        assertEquals(listOf(RootDomain(1, "cameratrungthuc.com", true), RootDomain(2, "cameratuson.com", false)), d)
+    }
+
+    @Test fun router_configs_parse() = runTest {
+        server.enqueue(json(200, """{"subdomain_id":5,"hostname":"nhaanhhung","subdomain_prefix":"nhaanhhung","full_domain":"nhaanhhung.cameratuson.com","username":"nhaanhhung","token":"p1","server_address":"cameratrungthuc.com","ddns_type":"DynDNS hoặc No-IP"}"""))
+        val c = api.routerConfigs(5)
+        assertEquals(RouterConfigs("nhaanhhung.cameratuson.com", "nhaanhhung", "nhaanhhung", "p1", "cameratrungthuc.com"), c)
+        assertEquals("/api/user/subdomains/5/configs", server.takeRequest().path)
+    }
+
+    @Test fun check_ports_parses_map() = runTest {
+        server.enqueue(json(200, """{"host":"h","target_ip":"1.2.3.4","results":[{"port":37777,"is_open":true},{"port":80,"is_open":false}]}"""))
+        assertEquals(mapOf(37777 to true, 80 to false), api.checkPorts("h", listOf(37777, 80)))
+    }
+
+    @Test fun my_ip_parse() = runTest {
+        server.enqueue(json(200, """{"ip":"113.186.180.52","isp":"VNPT"}"""))
+        assertEquals("113.186.180.52", api.myIp())
+    }
+
+    @Test fun network_error_message() = runTest {
+        server.shutdown()
+        try { api.rootDomains(); fail() } catch (e: DdnsApiException) { assertEquals("Không kết nối được máy chủ DDNS", e.message) }
+    }
+}
