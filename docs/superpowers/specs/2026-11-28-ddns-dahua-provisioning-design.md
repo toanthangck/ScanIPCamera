@@ -168,3 +168,9 @@ Giả định phát hành bằng **file APK** (không qua Google Play). Tạo m�
 - Nếu mục Dyndns đang bật với tên khác thì đó là "DDNS đang dùng" → hỏi ghi đè (spec §5.2).
 - Ưu tiên API JSON (`GetNewDevConfig/SetNewDevConfig "DDNS"`); lỗi thì dùng struct `SDK_DEV_MULTI_DDNS` (`szServerType == "Dyndns DDNS"`).
 - Tài khoản thử chủ app đưa là tài khoản Google, nên **kiểm tra API thật phải qua đăng nhập Google trên điện thoại** (cần OAuth client Android, Task 7/9). Task 3 dùng MockWebServer với các mẫu ở trên.
+
+### A.4 Khoá ký và Google (Task 7)
+- Khoá release: `C:\Users\AdminPC\keystores\scanip-release.jks` (alias `scanip`), mật khẩu trong `local.properties` (không commit). **Chủ app phải sao lưu file này và mật khẩu.**
+- SHA-1 debug: `78:E6:24:EE:80:F4:01:B9:47:75:88:B8:4F:5B:49:D5:01:81:C4:27`
+- SHA-1 release: `22:41:43:BE:E6:17:0F:5C:B9:EC:EE:03:20:23:4C:D1:96:E0:5B:EC`
+- Việc chủ app làm: Google Cloud Console → project chứa client web `756419043785-…` → APIs & Services → Credentials → Create credentials → OAuth client ID → loại **Android**, package `com.scanipcamera.app`, SHA-1 như trên (tạo 2 client: debug và release).
