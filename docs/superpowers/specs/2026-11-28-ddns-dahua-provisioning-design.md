@@ -152,6 +152,19 @@ Giả định phát hành bằng **file APK** (không qua Google Play). Tạo m�
 - `http://cameratuson.com/nic/update` và `http://cameratrungthuc.com/nic/update` đều trả `badauth` (401), tức là tên miền gốc cũng là điểm nhận cập nhật kiểu DynDNS2.
 - `GET /api/public/lookup?domain=<fqdn>` (không cần đăng nhập) trả `{"domain","status","minutes_since_update"}`. `backhoahuong.cameratrungthuc.com` đang **offline, 1487 phút chưa cập nhật**, nên cách HostName=prefix **chưa được chứng minh là chạy**; cần xem mã máy chủ hoặc `/configs`.
 
-### A.2 API máy chủ
-- Đăng nhập `POST /api/auth/login` với tài khoản thử chủ app đưa: **401 "Tên đăng nhập hoặc mật khẩu không chính xác"** (thử cả email và phần trước @). Dạng lỗi: `{"detail": "<chuỗi tiếng Việt>"}`.
-- Chưa xem được dạng phản hồi khi đăng nhập thành công, `/configs`, `/check-ports-batch`. **Đang chờ chủ app** (tài khoản có mật khẩu riêng cho trang DDNS, hoặc quyền SSH vào 192.168.1.50 để đọc mã).
+### A.2 API máy chủ (đọc mã nguồn trong container `ddns_server` trên 192.168.1.50, chỉ đọc)
+- **Đăng nhập** `POST /api/auth/login {username, password, remember_me}`: `username` nhận cả username lẫn email. Thành công → `{"access_token","token_type":"bearer","role","username"}`. Có 2FA → `{"need_2fa":true,"ticket","username"}`, sau đó `POST /api/auth/login/2fa {ticket, code}` → cùng dạng thành công (vé hết hạn sau 5 phút). Sai → 401 `{"detail":"Tên đăng nhập hoặc mật khẩu không chính xác"}`; bị khoá → 403.
+- **Google** `POST /api/auth/google-login {credential}`: máy chủ kiểm ID token qua `oauth2.googleapis.com/tokeninfo`, yêu cầu `aud == google_client_id` (client web), `email_verified`. Chưa có tài khoản thì **tự tạo** theo email. Phản hồi cùng dạng như đăng nhập (token 30 ngày). Tài khoản tạo bằng Google có mật khẩu ngẫu nhiên, nên **không đăng nhập mật khẩu được**. Đó là lý do tài khoản thử bị 401.
+- **Xác thực API:** `Authorization: Bearer <access_token>` (JWT). 401 `detail` = "Chưa đăng nhập hoặc phiên làm việc đã hết hạn" / "Token không hợp lệ…".
+- `GET /api/auth/me` → `UserOut {id, username, email, full_name, role, plan_code, plan_expires_at, totp_enabled, subdomain_count, …}`.
+- `GET /api/user/domains` → `[RootDomainOut {id, domain, is_primary, is_active, …}]` (các tên miền gốc người dùng được tạo).
+- `POST /api/user/subdomains` → `SubdomainOut` (có `ddns_username`, `ddns_password`). Lỗi: 403 hết hạn ("Tài khoản đã hết hạn…") hoặc hết hạn mức ("Hạng X cho N tên miền…"); 400 sai định dạng prefix (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`); 400 trùng ("Tên miền 'x' đã được đăng ký bởi người khác"). `initial_ip` rỗng → `0.0.0.0`. `check_ports` là chuỗi cổng.
+- `GET /api/user/subdomains/{id}/configs` → `{full_domain, subdomain_prefix, hostname, username, token (= mật khẩu DDNS), server_address (tên miền gốc chính), available_domains, ddns_type: "DynDNS hoặc No-IP", …}`.
+- `POST /api/user/check-ports-batch {host, ports}` → `{host, target_ip, results:[{port, service, is_open, latency_ms, …}]}`. Có giới hạn tần suất; quá nhanh → lỗi `detail` "Bạn kiểm tra quá nhanh…".
+- **Đường cập nhật** `/nic/update`: Basic auth `<prefix | ddns_username | chủ> : <ddns_password | token/mật khẩu chủ>`. `hostname` khớp **tên đầy đủ**, hoặc prefix nếu không trùng giữa các tên miền gốc (trùng → `notfqdn`). Không gửi `myip` thì lấy IP nguồn.
+
+### A.3 Quyết định từ thử nghiệm
+- Ghi vào mục **`Dyndns DDNS`** của đầu ghi: `Enable=true`, `Address = configs.server_address`, `Port = 80`, `HostName = full_domain` (đầy đủ, tránh `notfqdn`), `UserName = configs.username`, `Password = configs.token`. Không đụng các mục khác (Private/NO-IP/CN99) **trừ khi** chúng đang bật và trỏ tới cùng `full_domain`.
+- Nếu mục Dyndns đang bật với tên khác thì đó là "DDNS đang dùng" → hỏi ghi đè (spec §5.2).
+- Ưu tiên API JSON (`GetNewDevConfig/SetNewDevConfig "DDNS"`); lỗi thì dùng struct `SDK_DEV_MULTI_DDNS` (`szServerType == "Dyndns DDNS"`).
+- Tài khoản thử chủ app đưa là tài khoản Google, nên **kiểm tra API thật phải qua đăng nhập Google trên điện thoại** (cần OAuth client Android, Task 7/9). Task 3 dùng MockWebServer với các mẫu ở trên.
