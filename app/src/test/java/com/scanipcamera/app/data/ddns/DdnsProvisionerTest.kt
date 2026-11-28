@@ -1,0 +1,157 @@
+package com.scanipcamera.app.data.ddns
+
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DdnsProvisionerTest {
+    private val target = DvrTarget("192.168.1.252", 37777, 80, 554, "admin", "pw", "DHI-XVR4108", "3L00140PAZ334DC", "14:a7:8b:c4:b2:09")
+    private val created = Subdomain(5, "nhaanhhung", "nhaanhhung.cameratuson.com", "0.0.0.0", "active", "nhaanhhung", "p1", DdnsNaming.buildDeviceNote(target.serial, target.mac), null)
+    private val cfg = RouterConfigs("nhaanhhung.cameratuson.com", "nhaanhhung", "nhaanhhung", "p1", "cameratrungthuc.com", "nhaanhhung")
+    private val plan = ProvisionPlan("nhaanhhung", 2, "Anh Hùng", "0912", reuse = null)
+
+    private class FakeBackend(
+        var subs: MutableList<Subdomain> = mutableListOf(),
+        var createError: Exception? = null,
+        var wan: String? = "113.186.180.52",
+        var authFail: Boolean = false
+    ) : DdnsBackend {
+        var createCalls = 0
+        var lastCreate: SubdomainCreate? = null
+        var listCalls = 0
+        /** Sau bao nhiêu lần listSubdomains thì đầu ghi "báo về" (đổi last_updated_at). */
+        var checkinAfterLists = 2
+        var checkedPorts: List<Int>? = null
+        override suspend fun rootDomains() = listOf(RootDomain(1, "cameratrungthuc.com", true), RootDomain(2, "cameratuson.com", false))
+        override suspend fun myIp() = wan
+        override suspend fun listSubdomains(): List<Subdomain> {
+            if (authFail) throw DdnsAuthException()
+            listCalls++
+            if (listCalls > checkinAfterLists) subs = subs.map { it.copy(currentIp = "113.186.180.52", lastUpdatedAt = "2026-11-28T15:00:00") }.toMutableList()
+            return subs
+        }
+        override suspend fun createSubdomain(req: SubdomainCreate): Subdomain {
+            createCalls++; lastCreate = req
+            createError?.let { throw it }
+            val s = Subdomain(5, req.subdomainPrefix, req.subdomainPrefix + ".cameratuson.com", req.initialIp ?: "0.0.0.0", "active", req.subdomainPrefix, "p1", req.notes, null)
+            subs.add(s); return s
+        }
+        override suspend fun routerConfigs(subdomainId: Int) = RouterConfigs("nhaanhhung.cameratuson.com", "nhaanhhung", "nhaanhhung", "p1", "cameratrungthuc.com", "nhaanhhung")
+        override suspend fun checkPorts(host: String, ports: List<Int>): Map<Int, Boolean> { checkedPorts = ports; return ports.associateWith { it != 80 } }
+    }
+
+    private class FakeDvr(var loginError: String? = null, var writeError: String? = null) : DvrDdnsPort {
+        var written: DahuaDdnsSettings? = null
+        var current = listOf(DahuaDdnsSettings(true, "Dyndns DDNS", "cameratrungthuc.com", 80, "backhoahuong", "backhoahuong", "x"))
+        override suspend fun checkLogin(t: DvrTarget) = loginError?.let { Result.failure<Unit>(Exception(it)) } ?: Result.success(Unit)
+        override suspend fun getDdnsConfig(t: DvrTarget) = Result.success(current)
+        override suspend fun setDdnsConfig(t: DvrTarget, s: DahuaDdnsSettings): Result<Unit> {
+            writeError?.let { return Result.failure(Exception(it)) }
+            written = s; return Result.success(Unit)
+        }
+    }
+
+    private fun prov(b: DdnsBackend, d: DvrDdnsPort) = DdnsProvisioner(b, d, pollIntervalMs = 5_000, pollTimeoutMs = 120_000)
+
+    @Test fun inspect_wrong_dvr_password_creates_nothing() = runTest {
+        val b = FakeBackend()
+        val r = prov(b, FakeDvr(loginError = "Đăng nhập đầu ghi thất bại: Sai mật khẩu")).inspect(target)
+        assertEquals("Đăng nhập đầu ghi thất bại: Sai mật khẩu", r.dvrError)
+        assertEquals(0, b.createCalls); assertEquals(0, b.listCalls)
+    }
+
+    @Test fun inspect_finds_existing_by_serial() = runTest {
+        val b = FakeBackend(subs = mutableListOf(created.copy(id = 9)), )
+        val r = prov(b, FakeDvr()).inspect(target)
+        assertEquals(9, r.existing?.id)
+        assertEquals(2, r.rootDomains.size)
+        assertEquals("113.186.180.52", r.wanIp)
+        assertEquals("backhoahuong", r.currentDdns.single().domain)
+    }
+
+    @Test fun inspect_auth_expired_reports_relogin() = runTest {
+        val r = prov(FakeBackend(authFail = true), FakeDvr()).inspect(target)
+        assertTrue(r.backendError!!.contains("đăng nhập lại"))
+    }
+
+    @Test fun provision_happy_path() = runTest {
+        val b = FakeBackend(); val d = FakeDvr()
+        val steps = prov(b, d).provision(target, plan).toList()
+        val kinds = steps.map { it::class.simpleName }.distinct()
+        assertEquals(listOf("Creating", "Created", "Writing", "Written", "WaitingIp", "IpOk", "PortsChecked", "Done"), kinds)
+        assertEquals(DahuaDdnsSettings(true, "Dyndns DDNS", "cameratrungthuc.com", 80, "nhaanhhung.cameratuson.com", "nhaanhhung", "p1"), d.written)
+        val req = b.lastCreate!!
+        assertEquals("SN:3L00140PAZ334DC; MAC:14:a7:8b:c4:b2:09; tạo từ app Scan IP", req.notes)
+        assertEquals("37777,80,554", req.checkPorts)
+        assertEquals("DHI-XVR4108", req.deviceModel)
+        assertEquals("113.186.180.52", req.initialIp)
+        assertEquals(listOf(37777, 80, 554), b.checkedPorts)
+        assertEquals(mapOf(37777 to true, 80 to false, 554 to true), (steps.first { it is ProvisionStep.PortsChecked } as ProvisionStep.PortsChecked).ports)
+    }
+
+    @Test fun provision_reuse_skips_create() = runTest {
+        val b = FakeBackend(subs = mutableListOf(created)); val d = FakeDvr()
+        val steps = prov(b, d).provision(target, plan.copy(reuse = created)).toList()
+        assertEquals(0, b.createCalls)
+        assertTrue(steps.none { it is ProvisionStep.Creating })
+        assertNotNull(d.written)
+        assertTrue(steps.last() is ProvisionStep.Done)
+    }
+
+    @Test fun provision_name_taken_fails_at_create_with_detail() = runTest {
+        val b = FakeBackend(createError = DdnsApiException(400, "Tên miền 'nhaanhhung.cameratuson.com' đã được đăng ký bởi người khác"))
+        val d = FakeDvr()
+        val last = prov(b, d).provision(target, plan).toList().last()
+        assertEquals(ProvisionStep.Failed(Stage.CREATE, "Tên miền 'nhaanhhung.cameratuson.com' đã được đăng ký bởi người khác", null), last)
+        assertNull(d.written)
+    }
+
+    @Test fun provision_write_fail_keeps_created() = runTest {
+        val last = prov(FakeBackend(), FakeDvr(writeError = "Ghi cấu hình DDNS thất bại")).provision(target, plan).toList().last() as ProvisionStep.Failed
+        assertEquals(Stage.WRITE, last.stage)
+        assertEquals("nhaanhhung.cameratuson.com", last.created?.fullDomain)
+        assertEquals("Ghi cấu hình DDNS thất bại", last.message)
+    }
+
+    @Test fun provision_ip_timeout_still_checks_ports() = runTest {
+        val b = FakeBackend().apply { checkinAfterLists = Int.MAX_VALUE }
+        val steps = prov(b, FakeDvr()).provision(target, plan).toList()
+        assertTrue(steps.any { it is ProvisionStep.IpTimeout })
+        assertTrue(steps.none { it is ProvisionStep.IpOk })
+        assertTrue(steps.any { it is ProvisionStep.PortsChecked })
+        assertTrue(steps.last() is ProvisionStep.Done)
+    }
+
+    @Test fun provision_ip_ok_requires_device_checkin_not_initial_ip() = runTest {
+        // Máy chủ đặt sẵn current_ip = IP WAN khi tạo; chưa được coi là OK cho tới khi last_updated_at đổi
+        val b = FakeBackend().apply { checkinAfterLists = 3 }
+        val steps = prov(b, FakeDvr()).provision(target, plan).toList()
+        val waits = steps.filterIsInstance<ProvisionStep.WaitingIp>()
+        assertTrue(waits.size >= 3)
+        assertTrue(steps.any { it is ProvisionStep.IpOk })
+    }
+
+    @Test fun provision_without_wan_ip_sends_null_initial_ip() = runTest {
+        val b = FakeBackend(wan = null)
+        val steps = prov(b, FakeDvr()).provision(target, plan).toList()
+        assertNull(b.lastCreate!!.initialIp)
+        assertEquals("113.186.180.52", (steps.first { it is ProvisionStep.IpOk } as ProvisionStep.IpOk).ip)
+    }
+
+    @Test fun provision_auth_expired_fails_with_relogin_message() = runTest {
+        val b = FakeBackend(createError = DdnsAuthException())
+        val last = prov(b, FakeDvr()).provision(target, plan).toList().last() as ProvisionStep.Failed
+        assertTrue(last.message.contains("đăng nhập lại"))
+    }
+
+    @Test fun ports_skip_zero_and_duplicates() = runTest {
+        val b = FakeBackend()
+        prov(b, FakeDvr()).provision(target.copy(httpPort = 0, rtspPort = 37777), plan).toList()
+        assertEquals(listOf(37777), b.checkedPorts)
+        assertEquals("37777", b.lastCreate!!.checkPorts)
+    }
+}

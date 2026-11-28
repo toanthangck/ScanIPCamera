@@ -1,0 +1,174 @@
+package com.scanipcamera.app.data.ddns
+
+import com.scanipcamera.app.data.scanner.DahuaNetSdkManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+/** Phía máy chủ DDNS mà [DdnsProvisioner] cần (bản thật bọc [CamDdnsSession]). */
+interface DdnsBackend {
+    suspend fun rootDomains(): List<RootDomain>
+    suspend fun myIp(): String?
+    suspend fun listSubdomains(): List<Subdomain>
+    suspend fun createSubdomain(req: SubdomainCreate): Subdomain
+    suspend fun routerConfigs(subdomainId: Int): RouterConfigs
+    suspend fun checkPorts(host: String, ports: List<Int>): Map<Int, Boolean>
+}
+
+/** Phía đầu ghi mà [DdnsProvisioner] cần (bản thật bọc [DahuaNetSdkManager]). */
+interface DvrDdnsPort {
+    suspend fun checkLogin(t: DvrTarget): Result<Unit>
+    suspend fun getDdnsConfig(t: DvrTarget): Result<List<DahuaDdnsSettings>>
+    suspend fun setDdnsConfig(t: DvrTarget, s: DahuaDdnsSettings): Result<Unit>
+}
+
+data class DvrTarget(
+    val ip: String, val sdkPort: Int, val httpPort: Int, val rtspPort: Int,
+    val user: String, val pass: String, val model: String, val serial: String, val mac: String
+) {
+    override fun toString(): String = "DvrTarget(ip=$ip, sdkPort=$sdkPort, model=$model)"
+    val ports: List<Int> get() = listOf(sdkPort, httpPort, rtspPort).filter { it > 0 }.distinct()
+}
+
+data class InspectResult(
+    val dvrError: String? = null,
+    val currentDdns: List<DahuaDdnsSettings> = emptyList(),
+    val existing: Subdomain? = null,
+    val rootDomains: List<RootDomain> = emptyList(),
+    val wanIp: String? = null,
+    val backendError: String? = null
+)
+
+data class ProvisionPlan(
+    val prefix: String,
+    val rootDomainId: Int,
+    val customerName: String?,
+    val customerPhone: String?,
+    val reuse: Subdomain? = null
+)
+
+enum class Stage { CREATE, WRITE, WAIT_IP, PORTS }
+
+sealed interface ProvisionStep {
+    data object Creating : ProvisionStep
+    data class Created(val sub: Subdomain) : ProvisionStep
+    data object Writing : ProvisionStep
+    data object Written : ProvisionStep
+    data class WaitingIp(val elapsedSec: Int) : ProvisionStep
+    data class IpOk(val ip: String) : ProvisionStep
+    data object IpTimeout : ProvisionStep
+    data class PortsChecked(val ports: Map<Int, Boolean>) : ProvisionStep
+    data class Failed(val stage: Stage, val message: String, val created: Subdomain?) : ProvisionStep
+    data object Done : ProvisionStep
+}
+
+class DdnsProvisioner(
+    private val backend: DdnsBackend,
+    private val dvr: DvrDdnsPort,
+    private val pollIntervalMs: Long = 5_000,
+    private val pollTimeoutMs: Long = 120_000
+) {
+    companion object {
+        const val DAHUA_TYPE = "Dyndns DDNS"
+        const val DAHUA_PORT = 80
+        private const val RELOGIN = "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại"
+    }
+
+    /** Kiểm tra đăng nhập đầu ghi TRƯỚC khi chạm vào máy chủ (sai mật khẩu thì không tạo gì). */
+    suspend fun inspect(t: DvrTarget): InspectResult {
+        dvr.checkLogin(t).exceptionOrNull()?.let { return InspectResult(dvrError = it.message ?: "Không đăng nhập được đầu ghi") }
+        val current = dvr.getDdnsConfig(t).getOrElse { return InspectResult(dvrError = it.message ?: "Không đọc được DDNS của đầu ghi") }
+        return try {
+            val subs = backend.listSubdomains()
+            InspectResult(
+                currentDdns = current,
+                existing = subs.firstOrNull { DdnsNaming.noteMatchesDevice(it.notes, t.serial, t.mac) },
+                rootDomains = backend.rootDomains(),
+                wanIp = runCatching { backend.myIp() }.getOrNull()
+            )
+        } catch (e: DdnsAuthException) {
+            InspectResult(currentDdns = current, backendError = RELOGIN)
+        } catch (e: Exception) {
+            InspectResult(currentDdns = current, backendError = e.message ?: "Lỗi máy chủ DDNS")
+        }
+    }
+
+    fun provision(t: DvrTarget, plan: ProvisionPlan): Flow<ProvisionStep> = flow {
+        var sub: Subdomain? = plan.reuse
+        var stage = Stage.CREATE
+        try {
+            if (sub == null) {
+                emit(ProvisionStep.Creating)
+                val wan = runCatching { backend.myIp() }.getOrNull()
+                sub = backend.createSubdomain(
+                    SubdomainCreate(
+                        subdomainPrefix = plan.prefix,
+                        rootDomainId = plan.rootDomainId,
+                        initialIp = wan,
+                        customerName = plan.customerName?.takeIf { it.isNotBlank() },
+                        customerPhone = plan.customerPhone?.takeIf { it.isNotBlank() },
+                        deviceModel = t.model.takeIf { it.isNotBlank() },
+                        notes = DdnsNaming.buildDeviceNote(t.serial, t.mac),
+                        checkPorts = t.ports.joinToString(",").ifEmpty { null }
+                    )
+                )
+            }
+            val created = sub!!
+            emit(ProvisionStep.Created(created))
+
+            stage = Stage.WRITE
+            emit(ProvisionStep.Writing)
+            val cfg = backend.routerConfigs(created.id)
+            val settings = DahuaDdnsSettings(
+                enabled = true, serverType = DAHUA_TYPE, serverHost = cfg.serverAddress, serverPort = DAHUA_PORT,
+                domain = created.fullDomain, username = cfg.username.ifBlank { created.ddnsUsername ?: created.prefix },
+                password = cfg.token
+            )
+            dvr.setDdnsConfig(t, settings).exceptionOrNull()?.let {
+                emit(ProvisionStep.Failed(Stage.WRITE, it.message ?: "Ghi cấu hình DDNS vào đầu ghi thất bại", created)); return@flow
+            }
+            emit(ProvisionStep.Written)
+
+            stage = Stage.WAIT_IP
+            val baseline = created.lastUpdatedAt
+            var elapsed = 0L
+            var okIp: String? = null
+            while (elapsed < pollTimeoutMs) {
+                emit(ProvisionStep.WaitingIp((elapsed / 1000).toInt()))
+                delay(pollIntervalMs)
+                elapsed += pollIntervalMs
+                val now = try { backend.listSubdomains().firstOrNull { it.id == created.id } } catch (e: DdnsAuthException) { throw e } catch (e: Exception) { null }
+                val ip = now?.currentIp
+                if (now != null && now.lastUpdatedAt != null && now.lastUpdatedAt != baseline && !ip.isNullOrBlank() && ip != "0.0.0.0") {
+                    okIp = ip; break
+                }
+            }
+            emit(if (okIp != null) ProvisionStep.IpOk(okIp) else ProvisionStep.IpTimeout)
+
+            stage = Stage.PORTS
+            emit(ProvisionStep.PortsChecked(backend.checkPorts(created.fullDomain, t.ports)))
+            emit(ProvisionStep.Done)
+        } catch (e: DdnsAuthException) {
+            emit(ProvisionStep.Failed(stage, RELOGIN, sub))
+        } catch (e: Exception) {
+            emit(ProvisionStep.Failed(stage, e.message ?: "Lỗi không xác định", sub))
+        }
+    }
+}
+
+/** Bản thật: máy chủ qua [CamDdnsSession]. */
+class SessionDdnsBackend(private val session: CamDdnsSession) : DdnsBackend {
+    override suspend fun rootDomains() = session.call { rootDomains() }
+    override suspend fun myIp() = session.api.myIp()
+    override suspend fun listSubdomains() = session.call { listSubdomains() }
+    override suspend fun createSubdomain(req: SubdomainCreate) = session.call { createSubdomain(req) }
+    override suspend fun routerConfigs(subdomainId: Int) = session.call { routerConfigs(subdomainId) }
+    override suspend fun checkPorts(host: String, ports: List<Int>) = session.call { checkPorts(host, ports) }
+}
+
+/** Bản thật: đầu ghi Dahua qua NetSDK. */
+object NetSdkDvrPort : DvrDdnsPort {
+    override suspend fun checkLogin(t: DvrTarget) = DahuaNetSdkManager.checkLogin(t.ip, t.sdkPort, t.user, t.pass)
+    override suspend fun getDdnsConfig(t: DvrTarget) = DahuaNetSdkManager.getDdnsConfig(t.ip, t.sdkPort, t.user, t.pass)
+    override suspend fun setDdnsConfig(t: DvrTarget, s: DahuaDdnsSettings) = DahuaNetSdkManager.setDdnsConfig(t.ip, t.sdkPort, t.user, t.pass, s)
+}
