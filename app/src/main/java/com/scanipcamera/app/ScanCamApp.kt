@@ -7,6 +7,13 @@ import android.util.Log
 
 class ScanCamApp : Application() {
 
+    /** Phiên tài khoản cameratuson.com cho tính năng DDNS (lazy: chỉ mở kho mã hoá khi cần). */
+    val ddnsSession: com.scanipcamera.app.data.ddns.CamDdnsSession by lazy {
+        com.scanipcamera.app.data.ddns.CamDdnsSession(com.scanipcamera.app.data.ddns.EncryptedTokenStore(this)) { tp ->
+            com.scanipcamera.app.data.ddns.CamDdnsApi(tokenProvider = tp)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         installOemCrashGuardian()
