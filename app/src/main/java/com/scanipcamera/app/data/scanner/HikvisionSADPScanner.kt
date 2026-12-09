@@ -3,6 +3,7 @@ package com.scanipcamera.app.data.scanner
 import android.util.Log
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceBrand
+import com.scanipcamera.app.data.model.DeviceCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
@@ -73,7 +74,7 @@ class HikvisionSADPScanner {
                 try {
                     socket.receive(packet)
                     val responseStr = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                    val device = parseSadpResponse(responseStr, packet.address.hostAddress ?: "")
+                    val device = parseSadpResponse(responseStr, packet.address.hostAddress ?: "", uuid)
                     if (device != null) {
                         onDeviceFound(device)
                     }
@@ -90,7 +91,10 @@ class HikvisionSADPScanner {
         }
     }
 
-    private fun parseSadpResponse(xml: String, fallbackIp: String): CameraDevice? {
+    private fun parseSadpResponse(xml: String, fallbackIp: String, probeUuid: String = ""): CameraDevice? {
+        // Bỏ qua gói Probe của chính mình bị phản hồi lại (loopback multicast/broadcast)
+        if (xml.contains("<Probe>") && !xml.contains("<ProbeMatch")) return null
+        if (probeUuid.isNotBlank() && !xml.contains("<ProbeMatch") && xml.contains(probeUuid)) return null
         if (!xml.contains("<ProbeMatch") && !xml.contains("<Types>inquiry</Types>")) {
             return null
         }
@@ -110,13 +114,15 @@ class HikvisionSADPScanner {
             var ipv4Address = ""
             var ipv4SubnetMask = "255.255.255.0"
             var ipv4Gateway = ""
-            var ipv4Port = 8000
+            var commandPort = 8000
             var httpPort = 80
             var rtspPort = 554
             var mac = ""
             var softwareVersion = ""
             var isActivated = true
             var isDhcp = false
+            var digitalChannels = 0
+            var analogChannels = 0
 
             while (eventType != XmlPullParser.END_DOCUMENT) {
                 when (eventType) {
@@ -131,13 +137,24 @@ class HikvisionSADPScanner {
                                 "ipv4address" -> ipv4Address = text
                                 "ipv4subnetmask" -> ipv4SubnetMask = text
                                 "ipv4gateway" -> ipv4Gateway = text
-                                "ipv4port", "sdkport" -> ipv4Port = text.toIntOrNull() ?: 8000
-                                "httpport", "webport" -> httpPort = text.toIntOrNull() ?: 80
-                                "rtspport" -> rtspPort = text.toIntOrNull() ?: 554
+                                "commandport", "ipv4port", "sdkport", "port" -> {
+                                    val p = text.toIntOrNull()
+                                    if (p != null && p > 0) commandPort = p
+                                }
+                                "httpport", "webport", "web" -> {
+                                    val p = text.toIntOrNull()
+                                    if (p != null && p > 0) httpPort = p
+                                }
+                                "rtspport", "rtsp" -> {
+                                    val p = text.toIntOrNull()
+                                    if (p != null && p > 0) rtspPort = p
+                                }
                                 "mac" -> mac = text.uppercase().replace("-", ":")
                                 "softwareversion" -> softwareVersion = text
                                 "activated" -> isActivated = text.equals("true", ignoreCase = true)
                                 "dhcp" -> isDhcp = text.equals("true", ignoreCase = true)
+                                "digitalchannelnum" -> digitalChannels = text.toIntOrNull() ?: 0
+                                "analogchannelnum" -> analogChannels = text.toIntOrNull() ?: 0
                             }
                         }
                     }
@@ -149,11 +166,32 @@ class HikvisionSADPScanner {
             val modelName = when {
                 deviceDescription.isNotBlank() -> deviceDescription
                 deviceType.isNotBlank() -> deviceType
-                else -> "Hikvision/EZVIZ Device"
+                else -> "Hikvision Camera"
             }
 
-            val brand = DeviceBrand.fromModelOrVendor(modelName + " " + deviceSn)
-            val (category, channels) = CameraDevice.detectCategoryAndChannels(modelName, deviceDescription)
+            val detectedBrand = DeviceBrand.fromModelOrVendor(modelName + " " + deviceSn)
+            val brand = when {
+                detectedBrand != DeviceBrand.UNKNOWN -> detectedBrand
+                modelName.contains("EZVIZ", ignoreCase = true) || deviceSn.contains("EZVIZ", ignoreCase = true) -> DeviceBrand.EZVIZ
+                else -> DeviceBrand.HIKVISION
+            }
+
+            var (category, channels) = CameraDevice.detectCategoryAndChannels(modelName, deviceDescription)
+            val totalSadpChannels = digitalChannels + analogChannels
+            if (totalSadpChannels > 0) {
+                channels = totalSadpChannels
+                if (channels > 1 && category == DeviceCategory.CAMERA) {
+                    category = if (analogChannels > 0) DeviceCategory.DVR else DeviceCategory.NVR
+                }
+            }
+
+            // CRITICAL: Ensure web port and SDK port are distinct and correct!
+            // In Hikvision:
+            // SDK port is CommandPort (standard default 8000).
+            // Web port is HttpPort (standard default 80).
+            // Web port is NEVER 8000 (which is the SDK CommandPort).
+            val finalSdkPort = if (commandPort > 0) commandPort else 8000
+            val finalHttpPort = if (httpPort > 0 && httpPort != finalSdkPort && httpPort != 37777 && httpPort != 34567) httpPort else 80
 
             return CameraDevice(
                 id = if (mac.isNotBlank()) mac else UUID.randomUUID().toString(),
@@ -168,15 +206,32 @@ class HikvisionSADPScanner {
                 ipv4Gateway = ipv4Gateway,
                 isDhcpEnabled = isDhcp,
                 isActivated = isActivated,
-                httpPort = httpPort,
-                sdkPort = ipv4Port,
+                httpPort = finalHttpPort,
+                sdkPort = finalSdkPort,
                 rtspPort = rtspPort,
                 firmwareVersion = softwareVersion,
-                rawProtocol = "SADP"
+                rawProtocol = "SADP",
+                verifiedOpenPorts = setOfNotNull(finalHttpPort, finalSdkPort, rtspPort)
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing SADP response XML", e)
             return null
         }
     }
+}
+
+/**
+ * Tìm lại một thiết bị Hikvision/EZVIZ theo MAC (hoặc IP) bằng SADP để kiểm tra trạng thái thật
+ * sau khi kích hoạt / đổi IP.
+ */
+suspend fun HikvisionSADPScanner.findDevice(mac: String, ip: String = "", timeoutMs: Int = 2500): CameraDevice? {
+    val wantMac = mac.trim().lowercase().replace("-", ":")
+    var found: CameraDevice? = null
+    scan(timeoutMs, emptyList()) { dev ->
+        val devMac = dev.macAddress.trim().lowercase().replace("-", ":")
+        if ((wantMac.isNotBlank() && devMac == wantMac) || (wantMac.isBlank() && ip.isNotBlank() && dev.ipv4Address == ip)) {
+            found = dev
+        }
+    }
+    return found
 }

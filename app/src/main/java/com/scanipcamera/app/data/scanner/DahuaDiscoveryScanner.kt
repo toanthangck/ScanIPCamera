@@ -45,6 +45,18 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
         }
 
         /**
+         * Giải mã payload của gói tin Dahua: bỏ qua header nhị phân DHIP 32 byte nếu có
+         * (header chứa các trường độ dài có thể trùng byte '{' làm lệch vị trí JSON).
+         */
+        fun decodePacketPayload(data: ByteArray, offset: Int, length: Int): String {
+            val hasDhipHeader = length > 32 &&
+                data[offset + 4] == 'D'.code.toByte() && data[offset + 5] == 'H'.code.toByte() &&
+                data[offset + 6] == 'I'.code.toByte() && data[offset + 7] == 'P'.code.toByte()
+            val skip = if (hasDhipHeader) 32 else 0
+            return String(data, offset + skip, length - skip, Charsets.UTF_8)
+        }
+
+        /**
          * Recursively searches for the first non-blank value matching any of the given keys in a JSONObject.
          */
         fun findValueInJson(obj: Any?, vararg keys: String): String {
@@ -200,7 +212,7 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
                 val packet = DatagramPacket(receiveBuffer, receiveBuffer.size)
                 try {
                     socket.receive(packet)
-                    val responseStr = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    val responseStr = decodePacketPayload(packet.data, packet.offset, packet.length)
                     val hostIp = packet.address?.hostAddress ?: ""
                     val device = parseDahuaPacket(responseStr, hostIp)
                     if (device != null) {
@@ -229,6 +241,16 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val jsonStr = response.substring(jsonStartIndex)
             val root = JSONObject(jsonStr)
 
+            // CRITICAL FIX: Ignore outgoing search queries reflected back (broadcast loopback / echo)
+            val method = root.optString("method")
+            if (method.equals("client.search", ignoreCase = true) ||
+                method.equals("DHDiscover.search", ignoreCase = true) ||
+                method.startsWith("client.search") ||
+                method.startsWith("DHDiscover.search")
+            ) {
+                return null
+            }
+
             // Recursive extraction guarantees fields are found in any firmware format
             val hostIp = findValueInJson(root, "HostIP", "IPAddress", "ip", "HostIp").ifBlank { fallbackIp }
             if (hostIp.isBlank()) return null
@@ -239,6 +261,12 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val serialNo = findValueInJson(root, "SerialNo", "serialNo", "SN", "sn", "serialNumber", "deviceSN")
             val machineName = findValueInJson(root, "DeviceType", "deviceType", "MachineName", "machineName", "model", "Model")
                 .ifBlank { "Dahua Device" }
+
+            // CRITICAL FIX: Must have real hardware identity (MAC address or Serial number)
+            // Empty queries reflected back do NOT have real MAC or Serial
+            if (mac.isBlank() && serialNo.isBlank()) {
+                return null
+            }
 
             val gateway = findValueInJson(root, "GateWay", "Gateway", "gateway")
             val subnetMask = findValueInJson(root, "SubnetMask", "subnetMask").ifBlank { "255.255.255.0" }
@@ -261,6 +289,22 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
             val dhcpVal = findValueInJson(root, "dhcp", "DHCP")
             val isDhcp = (dhcpVal.equals("true", ignoreCase = true) || dhcpVal == "1")
 
+            // Trạng thái kích hoạt: chỉ dựa vào 2 bit thấp của trường Init/InitStatus
+            // (1 = chưa khởi tạo, 2 = đã khởi tạo, 0 = đời cũ). Xem DahuaNetSdkManager.isActivatedFromInitStatus.
+            // KHÔNG dùng UnLoginFuncMask: bit0 của nó là "hỗ trợ cấu hình Wi-Fi khi chưa đăng nhập",
+            // camera IMOU Wi-Fi luôn bật bit này → trước đây bị báo nhầm "chưa kích hoạt".
+            val initStatusStr = findValueInJson(root, "InitStatus", "byInitStatus", "initStatus")
+            val initStr = findValueInJson(root, "Init", "init")
+            val isActivated = when {
+                initStatusStr.equals("false", ignoreCase = true) -> false
+                initStatusStr.equals("true", ignoreCase = true) -> true
+                initStatusStr.toIntOrNull() != null ->
+                    DahuaNetSdkManager.isActivatedFromInitStatus(initStatusStr.toInt())
+                initStr.toIntOrNull() != null ->
+                    DahuaNetSdkManager.isActivatedFromInitStatus(initStr.toInt())
+                else -> true
+            }
+
             var brand = DeviceBrand.fromModelOrVendor("$machineName $serialNo $mac")
             if (brand == DeviceBrand.UNKNOWN || brand == DeviceBrand.ONVIF) {
                 val macBrand = DeviceBrand.fromMacAddress(mac)
@@ -280,7 +324,7 @@ class DahuaDiscoveryScanner(private val networkInterface: NetworkInterface? = nu
                 ipv4SubnetMask = subnetMask,
                 ipv4Gateway = gateway,
                 isDhcpEnabled = isDhcp,
-                isActivated = true,
+                isActivated = isActivated,
                 httpPort = httpPort,
                 sdkPort = sdkPort,
                 rtspPort = rtspPort,

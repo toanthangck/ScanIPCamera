@@ -24,15 +24,16 @@ class DahuaLivePlayerManager {
         private const val STREAM_BUF_SIZE = 1024 * 1024 * 2
     }
 
-    private var loginHandle: Long = 0L
-    private var realHandle: Long = 0L
-    private var playPort: Int = -1
+    @Volatile private var loginHandle: Long = 0L
+    @Volatile private var realHandle: Long = 0L
+    @Volatile private var playPort: Int = -1
     private var dataCallback: CB_fRealDataCallBackEx? = null
     var channelCount: Int = 1
         private set
 
     val currentLoginHandle: Long get() = loginHandle
     val currentPlayPort: Int get() = playPort
+    val isLoggedIn: Boolean get() = loginHandle != 0L
 
     init {
         DahuaNetSdkManager.init()
@@ -100,7 +101,11 @@ class DahuaLivePlayerManager {
         IPlaySDK.InitSurface(playPort, surfaceView)
     }
 
-    fun startPlay(channel: Int, isSubStream: Boolean, surfaceView: SurfaceView): Boolean {
+    /** Runs the blocking NetSDK/PlaySDK calls (RealPlayEx opens a TCP stream) off the main thread. */
+    suspend fun startPlay(channel: Int, isSubStream: Boolean, surfaceView: SurfaceView): Boolean =
+        withContext(Dispatchers.IO) { startPlayInternal(channel, isSubStream, surfaceView) }
+
+    private fun startPlayInternal(channel: Int, isSubStream: Boolean, surfaceView: SurfaceView): Boolean {
         if (loginHandle == 0L) {
             Log.e(TAG, "Cannot startPlay: Not logged in")
             return false

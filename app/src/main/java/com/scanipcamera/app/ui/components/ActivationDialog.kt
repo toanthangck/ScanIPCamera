@@ -275,6 +275,10 @@ fun ActivationDialog(
                         errorMessage = "Mật khẩu phải có ít nhất 8 ký tự (gồm chữ và số)"
                     } else if (newPassword != confirmPassword) {
                         errorMessage = "Mật khẩu xác nhận không khớp"
+                    } else if (shouldChangeIp && !isDhcp &&
+                        !Regex("""^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$""").matches(newIp.trim())
+                    ) {
+                        errorMessage = "Địa chỉ IP mới không hợp lệ (VD: 192.168.1.201)"
                     } else {
                         onActivateWithConfig(
                             newPassword,

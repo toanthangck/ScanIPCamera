@@ -173,17 +173,8 @@ class OnvifWsDiscoveryScanner {
                 }
             }
 
-            // 4. Fallback MAC from UUID (last 12 hex chars often match MAC address)
-            if (mac.isBlank()) {
-                val uuidRegex = "urn:uuid:[0-9a-fA-F-]+?([0-9a-fA-F]{12})".toRegex()
-                val uuidMatch = uuidRegex.find(xml)
-                if (uuidMatch != null) {
-                    val rawHex = uuidMatch.groups[1]?.value ?: ""
-                    if (rawHex.length == 12 && !rawHex.all { it == '0' }) {
-                        mac = rawHex.chunked(2).joinToString(":").uppercase()
-                    }
-                }
-            }
+            // 4. (Đã bỏ) Không suy đoán MAC từ UUID: UUID thường là MessageID ngẫu nhiên → MAC giả
+            //    sẽ ghi đè / tách trùng thiết bị khi gộp với MAC thật từ SADP/DHIP.
 
             // 5. Fallback MAC from ARP Table
             if (mac.isBlank() && ip.isNotBlank()) {
@@ -216,6 +207,13 @@ class OnvifWsDiscoveryScanner {
                 return null
             }
 
+            val inferredSdkPort = when (brand) {
+                DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> 8000
+                DeviceBrand.DAHUA, DeviceBrand.KBVISION, DeviceBrand.IMOU -> 37777
+                DeviceBrand.XIONGMAI -> 34567
+                else -> 0
+            }
+
             return CameraDevice(
                 id = if (mac.isNotBlank()) mac else (if (serial.isNotBlank()) serial else "$ip:$port"),
                 brand = brand,
@@ -226,6 +224,7 @@ class OnvifWsDiscoveryScanner {
                 macAddress = mac,
                 ipv4Address = ip,
                 httpPort = port,
+                sdkPort = inferredSdkPort,
                 rawProtocol = "ONVIF"
             )
         } catch (e: Exception) {
@@ -257,17 +256,22 @@ class OnvifWsDiscoveryScanner {
                 </soap:Envelope>
             """.trimIndent()
 
-            OutputStreamWriter(conn.outputStream).use { it.write(soapReq) }
+            try {
+                OutputStreamWriter(conn.outputStream).use { it.write(soapReq) }
 
-            if (conn.responseCode == 200) {
-                val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                val snRegex = "<[^>]*SerialNumber[^>]*>([^<]+)</[^>]*SerialNumber>".toRegex()
-                val modelRegex = "<[^>]*Model[^>]*>([^<]+)</[^>]*Model>".toRegex()
-                val sn = snRegex.find(resp)?.groups?.get(1)?.value?.trim() ?: ""
-                val model = modelRegex.find(resp)?.groups?.get(1)?.value?.trim() ?: ""
-                Pair(sn, model)
-            } else {
-                null
+                if (conn.responseCode == 200) {
+                    val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val snRegex = "<[^>]*SerialNumber[^>]*>([^<]+)</[^>]*SerialNumber>".toRegex()
+                    val modelRegex = "<[^>]*Model[^>]*>([^<]+)</[^>]*Model>".toRegex()
+                    val sn = snRegex.find(resp)?.groups?.get(1)?.value?.trim() ?: ""
+                    val model = modelRegex.find(resp)?.groups?.get(1)?.value?.trim() ?: ""
+                    Pair(sn, model)
+                } else {
+                    null
+                }
+            } finally {
+                try { conn.errorStream?.close() } catch (_: Exception) {}
+                conn.disconnect()
             }
         } catch (ignored: Exception) {
             null

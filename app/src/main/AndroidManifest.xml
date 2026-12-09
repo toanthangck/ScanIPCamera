@@ -27,6 +27,15 @@
     <!-- Google Account Picker permission -->
     <uses-permission android:name="android.permission.GET_ACCOUNTS" />
 
+    <!-- Legacy storage permission for saving exported files on Android 9 and below -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- Package visibility (Android 11+) để mở ứng dụng Zalo khi gửi biên bản -->
+    <queries>
+        <package android:name="com.zing.zalo" />
+    </queries>
+
     <application
         android:name=".ScanCamApp"
         android:allowBackup="true"
@@ -43,6 +52,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.ScanIPCamera"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

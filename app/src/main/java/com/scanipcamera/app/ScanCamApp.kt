@@ -7,10 +7,32 @@ import android.util.Log
 
 class ScanCamApp : Application() {
 
+    /** Phiên tài khoản cameratuson.com cho tính năng DDNS (lazy: chỉ mở kho mã hoá khi cần). */
+    val ddnsSession: com.scanipcamera.app.data.ddns.CamDdnsSession by lazy {
+        com.scanipcamera.app.data.ddns.CamDdnsSession(com.scanipcamera.app.data.ddns.EncryptedTokenStore(this)) { tp ->
+            com.scanipcamera.app.data.ddns.CamDdnsApi(tokenProvider = tp)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         installOemCrashGuardian()
-        Log.i(TAG, "ScanCamApp initialized with OEM crash guardian")
+
+        // Initialize Dahua NetSDK
+        try {
+            com.scanipcamera.app.data.scanner.DahuaNetSdkManager.init()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Dahua NetSDK init deferred: ${t.message}")
+        }
+
+        // Initialize Hikvision & EZVIZ Mobile SDK
+        try {
+            com.scanipcamera.app.data.player.HikvisionEzvizSdkManager.initSdk(this)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hikvision/EZVIZ SDK init deferred: ${t.message}")
+        }
+
+        Log.i(TAG, "ScanCamApp initialized with OEM crash guardian and camera SDKs")
     }
 
     /**
@@ -56,13 +78,13 @@ class ScanCamApp : Application() {
         while (current != null) {
             val trace = current.stackTrace
             if (trace.any { elem ->
+                    // Chỉ khớp lớp của framework OEM. KHÔNG khớp Choreographer/ViewRootImpl:
+                    // mọi lần recompose/vẽ/chạm của app đều đi qua chúng nên sẽ nuốt mất lỗi thật.
                     val cls = elem.className.lowercase()
                     cls.contains("mediatek") ||
                     cls.contains("boostfwk") ||
                     cls.contains("boostmodule") ||
-                    (cls.contains("choreographer") && current is NullPointerException) ||
-                    cls.contains("smartclip") ||
-                    (cls.contains("viewrootimpl") && current is NullPointerException)
+                    cls.contains("smartclip")
                 }) {
                 return true
             }

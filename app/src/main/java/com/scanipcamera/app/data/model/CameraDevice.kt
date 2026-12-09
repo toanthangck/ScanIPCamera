@@ -23,7 +23,7 @@ data class CameraDevice(
     val isDhcpEnabled: Boolean = false,
     val isActivated: Boolean = true,
     val httpPort: Int = 80,
-    val sdkPort: Int = 8000, // Hikvision: 8000, Dahua: 37777
+    val sdkPort: Int = 0, // 0 = unknown; Hikvision: 8000, Dahua: 37777, Xiongmai: 34567
     val rtspPort: Int = 554,
     val firmwareVersion: String = "",
     val rawProtocol: String = "UNKNOWN", // SADP, DHIP, ONVIF, PING/PORT
@@ -72,7 +72,8 @@ data class CameraDevice(
             val isNvr = text.contains("NVR") ||
                     text.contains("EMBEDDED NET NVR") ||
                     text.contains("NETWORK VIDEO RECORDER") ||
-                    Regex("DS-[789]\\d{3}N").containsMatchIn(text) ||
+                    Regex("i?DS-[789]\\d{3}N", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+                    Regex("HWN-\\d{4}", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
                     Regex("(?:DHI-|DH-|KX-)NVR").containsMatchIn(text) ||
                     Regex("NVR\\d{3,4}").containsMatchIn(text) ||
                     text.contains("NET NVR")
@@ -83,7 +84,8 @@ data class CameraDevice(
                     text.contains("HVR") ||
                     text.contains("HCVR") ||
                     text.contains("TURBO HD") ||
-                    Regex("DS-7[123]\\d{2}[H|F]").containsMatchIn(text) ||
+                    Regex("i?DS-7[123]\\d{2}[A-Z0-9]*", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+                    Regex("HWD-\\d{4}", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
                     Regex("(?:DHI-|DH-|KX-)XVR").containsMatchIn(text) ||
                     Regex("(?:DHI-|DH-|KX-)DVR").containsMatchIn(text) ||
                     Regex("KX-[78]\\d{3}T").containsMatchIn(text) ||
@@ -112,7 +114,7 @@ data class CameraDevice(
                     Regex("IPC-[A-Z0-9]+").containsMatchIn(text) ||
                     Regex("CS-[A-Z0-9]+").containsMatchIn(text) ||
                     Regex("IPC\\d{3,4}").containsMatchIn(text) ||
-                    Regex("(?:\\b|[_-])[4-9][D|H|L|K][0-9A-Z]{5,}", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                    Regex("(?:\\b|[_-])[4-9][DHLK][0-9A-Z]{5,}", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
             val category = when {
                 isNvr -> DeviceCategory.NVR

@@ -48,6 +48,12 @@ fun BatchActivationDialog(
     var isDhcp by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    // Dải IP tuần tự: ô cuối không được vượt quá .254
+    val selectedCount = unactivatedDevices.count { selectedIds.contains(it.id) }
+    val rangeStartNum = startIp.trim().substringAfterLast(".", "201").toIntOrNull() ?: 201
+    val rangeEndNum = rangeStartNum + (selectedCount - 1).coerceAtLeast(0)
+    val isIpRangeValid = isDhcp || (startIp.trim().count { it == '.' } == 3 && rangeStartNum in 1..254 && rangeEndNum <= 254)
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -195,11 +201,10 @@ fun BatchActivationDialog(
                                         .fillMaxWidth()
                                         .padding(start = 32.dp, end = 4.dp)
                                 )
-                                val prefix = startIp.substringBeforeLast(".", "192.168.1.") + "."
-                                val startNum = startIp.substringAfterLast(".", "201").toIntOrNull() ?: 201
-                                val endNum = startNum + (selectedIds.size - 1).coerceAtLeast(0)
+                                val prefix = startIp.trim().substringBeforeLast(".", "192.168.1") + "."
                                 Text(
-                                    text = "➔ Tự động gán: $prefix$startNum đến $prefix$endNum",
+                                    text = if (isIpRangeValid) "➔ Tự động gán: $prefix$rangeStartNum đến $prefix$rangeEndNum"
+                                    else "⚠️ Dải IP không hợp lệ: $prefix$rangeStartNum đến $prefix$rangeEndNum (tối đa .254)",
                                     fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.primary,
@@ -239,12 +244,14 @@ fun BatchActivationDialog(
                         errorMessage = "Vui lòng chọn ít nhất 1 thiết bị để khởi tạo"
                     } else if (password.length < 8) {
                         errorMessage = "Mật khẩu phải có ít nhất 8 ký tự"
+                    } else if (!isIpRangeValid) {
+                        errorMessage = "Dải IP vượt quá .254 hoặc IP bắt đầu không hợp lệ"
                     } else {
                         val targets = unactivatedDevices.filter { selectedIds.contains(it.id) }
                         onApplyBatch(targets, password, email, startIp, isDhcp)
                     }
                 },
-                enabled = selectedIds.isNotEmpty() && password.isNotBlank(),
+                enabled = selectedIds.isNotEmpty() && password.isNotBlank() && isIpRangeValid,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706))
             ) {
                 Icon(Icons.Default.FlashOn, contentDescription = null, modifier = Modifier.size(16.dp))

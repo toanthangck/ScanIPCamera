@@ -50,6 +50,14 @@ data class CameraTimeSettings(
     val cameraTime: String = ""
 )
 
+data class DeviceTimeInfo(
+    val localTime: String = "",
+    val timezone: String = "GMT+7",
+    val isGmt7: Boolean = true,
+    val ntpEnabled: Boolean = false,
+    val ntpServer: String = "vn.pool.ntp.org"
+)
+
 data class CameraFullSettings(
     val image: CameraImageSettings = CameraImageSettings(),
     val video: CameraVideoSettings = CameraVideoSettings(),
@@ -128,7 +136,7 @@ class CameraConfigService {
     /**
      * Send HTTP request with Basic/Digest authentication support
      */
-    private fun sendHttpRequest(
+    internal fun sendHttpRequest(
         urlString: String,
         method: String = "GET",
         payload: String? = null,
@@ -163,9 +171,14 @@ class CameraConfigService {
 
             // 2. If 401, handle challenge
             if (responseCode == 401) {
-                val authHeader = conn.headerFields.entries
-                    .firstOrNull { it.key?.equals("WWW-Authenticate", ignoreCase = true) == true }
-                    ?.value?.joinToString(", ") ?: conn.getHeaderField("WWW-Authenticate") ?: ""
+                // Thiết bị có thể gửi nhiều challenge (Basic + Digest): chọn đúng challenge Digest,
+                // không gộp chung (gộp lại sẽ lấy nhầm realm của Basic → luôn 401)
+                val challenges = conn.headerFields.entries
+                    .filter { it.key?.equals("WWW-Authenticate", ignoreCase = true) == true }
+                    .flatMap { it.value ?: emptyList() }
+                val authHeader = challenges.firstOrNull { it.trimStart().startsWith("Digest", ignoreCase = true) }
+                    ?: challenges.firstOrNull()
+                    ?: conn.getHeaderField("WWW-Authenticate") ?: ""
 
                 try { conn.errorStream?.readBytes(); conn.errorStream?.close() } catch (ignored: Exception) {}
                 conn.disconnect()
@@ -345,20 +358,20 @@ class CameraConfigService {
             val uriPath = if (url.query != null) "${url.path}?${url.query}" else url.path.ifEmpty { "/" }
 
             // 1. Probe Socket connection without credentials
-            val socket1 = Socket()
-            socket1.connect(InetSocketAddress(host, port), 3500)
-            socket1.soTimeout = 4000
             val req1 = "GET $uriPath HTTP/1.1\r\n" +
                     "Host: $host:$port\r\n" +
                     "User-Agent: Mozilla/5.0 (Linux; Android 14)\r\n" +
                     "Accept: image/jpeg,image/*,*/*\r\n" +
                     "Connection: close\r\n\r\n"
-            socket1.getOutputStream().apply {
-                write(req1.toByteArray(Charsets.UTF_8))
-                flush()
+            val res1Bytes = Socket().use { socket1 ->
+                socket1.connect(InetSocketAddress(host, port), 3500)
+                socket1.soTimeout = 4000
+                socket1.getOutputStream().apply {
+                    write(req1.toByteArray(Charsets.UTF_8))
+                    flush()
+                }
+                readSocketResponse(socket1.getInputStream())
             }
-            val res1Bytes = readSocketResponse(socket1.getInputStream())
-            try { socket1.close() } catch (ignored: Exception) {}
 
             // If 200 OK or directly JPEG without auth
             val cleanJpeg1 = extractJpegBytes(res1Bytes)
@@ -373,9 +386,12 @@ class CameraConfigService {
                     return Result.failure(Exception("Thiết bị yêu cầu mật khẩu (HTTP 401)"))
                 }
 
-                val authHeader = headerText1.lineSequence()
-                    .firstOrNull { it.startsWith("WWW-Authenticate:", ignoreCase = true) }
-                    ?.substringAfter(":")?.trim() ?: ""
+                val challenges = headerText1.lineSequence()
+                    .filter { it.startsWith("WWW-Authenticate:", ignoreCase = true) }
+                    .map { it.substringAfter(":").trim() }
+                    .toList()
+                val authHeader = challenges.firstOrNull { it.startsWith("Digest", ignoreCase = true) }
+                    ?: challenges.firstOrNull() ?: ""
 
                 val authLine = if (authHeader.contains("Digest", ignoreCase = true)) {
                     val digestHeader = computeDigestHeader("GET", uriPath, authHeader, user, pass)
@@ -386,21 +402,21 @@ class CameraConfigService {
                 }
 
                 // 2. Authenticated Socket request
-                val socket2 = Socket()
-                socket2.connect(InetSocketAddress(host, port), 4000)
-                socket2.soTimeout = 5000
                 val req2 = "GET $uriPath HTTP/1.1\r\n" +
                         "Host: $host:$port\r\n" +
                         "User-Agent: Mozilla/5.0 (Linux; Android 14)\r\n" +
                         "Accept: image/jpeg,image/*,*/*\r\n" +
                         authLine +
                         "Connection: close\r\n\r\n"
-                socket2.getOutputStream().apply {
-                    write(req2.toByteArray(Charsets.UTF_8))
-                    flush()
+                val res2Bytes = Socket().use { socket2 ->
+                    socket2.connect(InetSocketAddress(host, port), 4000)
+                    socket2.soTimeout = 5000
+                    socket2.getOutputStream().apply {
+                        write(req2.toByteArray(Charsets.UTF_8))
+                        flush()
+                    }
+                    readSocketResponse(socket2.getInputStream())
                 }
-                val res2Bytes = readSocketResponse(socket2.getInputStream())
-                try { socket2.close() } catch (ignored: Exception) {}
 
                 val cleanJpeg2 = extractJpegBytes(res2Bytes)
                 if (cleanJpeg2.size > 200 && (cleanJpeg2[0].toInt() and 0xFF) == 0xFF && (cleanJpeg2[1].toInt() and 0xFF) == 0xD8) {
@@ -507,9 +523,377 @@ class CameraConfigService {
     }
 
     /**
-     * Read actual real-time clock from device
+     * Read detailed clock, timezone, and NTP configuration status from device
      */
-    suspend fun getCurrentDeviceTime(
+        /**
+     * Map Dahua integer timezone index from official NetSDK table to Display String and GMT+7 flag
+     */
+    fun mapDahuaTimezone(index: Int): Pair<String, Boolean> {
+        return when (index) {
+            12 -> "GMT+7 (Hà Nội, Băng Cốc)" to true
+            13 -> "GMT+8 (Bắc Kinh, Singapore, Đài Bắc)" to false
+            0 -> "GMT+0 (Greenwich, London)" to false
+            1 -> "GMT+1 (Paris, Berlin, Rome)" to false
+            2 -> "GMT+2 (Athens, Cairo, Helsinki)" to false
+            3 -> "GMT+3 (Moscow, Baghdad, Riyadh)" to false
+            4 -> "GMT+3:30 (Tehran)" to false
+            5 -> "GMT+4 (Abu Dhabi, Baku, Tbilisi)" to false
+            6 -> "GMT+4:30 (Kabul)" to false
+            7 -> "GMT+5 (Islamabad, Karachi, Tashkent)" to false
+            8 -> "GMT+5:30 (New Delhi, Mumbai, Colombo)" to false
+            9 -> "GMT+5:45 (Kathmandu)" to false
+            10 -> "GMT+6 (Dhaka, Almaty, Novosibirsk)" to false
+            11 -> "GMT+6:30 (Yangon)" to false
+            14 -> "GMT+9 (Tokyo, Seoul)" to false
+            15 -> "GMT+9:30 (Adelaide, Darwin)" to false
+            16 -> "GMT+10 (Sydney, Melbourne, Guam)" to false
+            17 -> "GMT+11 (Solomon Islands, Magadan)" to false
+            18 -> "GMT+12 (Auckland, Wellington, Fiji)" to false
+            19 -> "GMT+13 (Nuku'alofa)" to false
+            20 -> "GMT-1 (Azores, Cape Verde)" to false
+            21 -> "GMT-2 (Mid-Atlantic)" to false
+            22 -> "GMT-3 (Buenos Aires, Sao Paulo)" to false
+            23 -> "GMT-3:30 (Newfoundland)" to false
+            24 -> "GMT-4 (Atlantic, Santiago)" to false
+            25 -> "GMT-5 (New York, Miami, Toronto)" to false
+            26 -> "GMT-6 (Chicago, Dallas, Mexico)" to false
+            27 -> "GMT-7 (Denver, Phoenix, Calgary)" to false
+            28 -> "GMT-8 (Los Angeles, San Francisco, Vancouver)" to false
+            29 -> "GMT-9 (Alaska)" to false
+            30 -> "GMT-10 (Hawaii, Honolulu)" to false
+            31 -> "GMT-11 (Midway Island, Samoa)" to false
+            32 -> "GMT-12 (Eniwetok, Kwajalein)" to false
+            else -> "GMT (Mã múi giờ: $index)" to (index == 12)
+        }
+    }
+
+    /**
+     * Read detailed clock, timezone, and NTP configuration status from device
+     */
+    suspend fun getDetailedDeviceTimeInfo(
+        device: CameraDevice,
+        user: String,
+        pass: String
+    ): Result<DeviceTimeInfo> = withContext(Dispatchers.IO) {
+        try {
+            val httpPort = if (device.httpPort > 0) device.httpPort else 80
+            val sdkPort = if (device.sdkPort > 0) device.sdkPort else 37777
+            var timeStr = ""
+            var tzStr = "GMT+7 (Hà Nội, Băng Cốc)"
+            var isGmt7 = true
+            var ntpEnabled = false
+            var ntpServer = "vn.pool.ntp.org"
+
+            when (device.brand) {
+                DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
+                    // 1. Get Time: First try NetSDK
+                    val netSdkRes = com.scanipcamera.app.data.scanner.DahuaNetSdkManager.queryDeviceTime(device.ipv4Address, sdkPort, user, pass)
+                    if (netSdkRes.isSuccess) {
+                        timeStr = netSdkRes.getOrNull() ?: ""
+                    }
+
+                    if (timeStr.isBlank()) {
+                        val urlTime = "http://${device.ipv4Address}:$httpPort/cgi-bin/global.cgi?action=getCurrentTime"
+                        val resTime = sendHttpRequest(urlTime, "GET", null, user, pass)
+                        if (resTime.isSuccess) {
+                            val body = resTime.getOrNull() ?: ""
+                            val match = Regex("result=(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2})").find(body)
+                            if (match != null) timeStr = match.groups[1]!!.value
+                        } else if (resTime.exceptionOrNull()?.message?.contains("401") == true) {
+                            return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                        }
+                    }
+
+                    if (timeStr.isBlank()) {
+                        val urlGeneral = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=getConfig&name=General.LocalTime"
+                        val resGen = sendHttpRequest(urlGeneral, "GET", null, user, pass)
+                        if (resGen.isSuccess) {
+                            val body = resGen.getOrNull() ?: ""
+                            val match = Regex("table\\.General\\.LocalTime=(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2})").find(body)
+                            if (match != null) timeStr = match.groups[1]!!.value
+                        } else if (resGen.exceptionOrNull()?.message?.contains("401") == true) {
+                            return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                        }
+                    }
+
+
+                    // 3. Get NTP & Timezone config via CGI
+                    val urlNtp = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=getConfig&name=NTP"
+                    val resNtp = sendHttpRequest(urlNtp, "GET", null, user, pass)
+                    if (resNtp.isSuccess) {
+                        val body = resNtp.getOrNull() ?: ""
+                        ntpEnabled = body.contains("table.NTP.Enable=true", ignoreCase = true)
+                        val srvMatch = Regex("table\\.NTP\\.Address=([^\\r\\n]+)").find(body)
+                        if (srvMatch != null) {
+                            val srv = srvMatch.groups[1]!!.value.trim()
+                            if (srv.isNotBlank()) ntpServer = srv
+                        }
+
+                        // Check TimeZone Index in NTP
+                        val tzMatch = Regex("table\\.NTP\\.TimeZone=(\\d+)").find(body)
+                        val tzIndex = tzMatch?.groups?.get(1)?.value?.toIntOrNull()
+
+                        if (body.contains("Bangkok", ignoreCase = true) ||
+                            body.contains("Hanoi", ignoreCase = true) ||
+                            body.contains("Jakarta", ignoreCase = true) ||
+                            body.contains("ICT", ignoreCase = true) ||
+                            body.contains("+07:00") ||
+                            tzIndex == 12
+                        ) {
+                            tzStr = "GMT+7 (Hà Nội, Băng Cốc)"
+                            isGmt7 = true
+                        } else if (tzIndex == 13 || body.contains("Beijing", ignoreCase = true) || body.contains("+08:00") || body.contains("CST", ignoreCase = true)) {
+                            tzStr = "GMT+8 (Bắc Kinh, Singapore, Đài Bắc)"
+                            isGmt7 = false
+                        } else if (tzIndex != null) {
+                            val (mappedName, mappedOk) = mapDahuaTimezone(tzIndex)
+                            tzStr = mappedName
+                            isGmt7 = mappedOk
+                        }
+                    }
+
+                    // Also check Locales and Locality if timezone not confirmed
+                    if (isGmt7) {
+                        val urlLocales = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=getConfig&name=Locales"
+                        val resLoc = sendHttpRequest(urlLocales, "GET", null, user, pass)
+                        if (resLoc.isSuccess) {
+                            val locBody = resLoc.getOrNull() ?: ""
+                            val locTzMatch = Regex("table\\.Locales\\.TimeZone=(\\d+)").find(locBody)
+                            val locTzIndex = locTzMatch?.groups?.get(1)?.value?.toIntOrNull()
+                            if (locTzIndex != null) {
+                                val (mappedName, mappedOk) = mapDahuaTimezone(locTzIndex)
+                                tzStr = mappedName
+                                isGmt7 = mappedOk
+                            }
+                        }
+                    }
+
+                    if (timeStr.isNotBlank()) {
+                        return@withContext Result.success(DeviceTimeInfo(timeStr, tzStr, isGmt7, ntpEnabled, ntpServer))
+                    } else if (resNtp.isFailure && resNtp.exceptionOrNull()?.message?.contains("401") == true) {
+                        return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    }
+                }
+                DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
+                    // 1. Get Time & TimeZone via ISAPI
+                    val url = "http://${device.ipv4Address}:$httpPort/ISAPI/System/time"
+                    val res = sendHttpRequest(url, "GET", null, user, pass)
+                    if (res.isSuccess) {
+                        val body = res.getOrNull() ?: ""
+                        val match = Regex("<localTime>([^<]+)</localTime>").find(body)
+                        if (match != null) {
+                            val raw = match.groups[1]!!.value.replace("T", " ")
+                            timeStr = if (raw.contains("+")) raw.substringBefore("+") else raw
+                        }
+                        val modeMatch = Regex("<timeMode>([^<]+)</timeMode>").find(body)
+                        val timeMode = modeMatch?.groups?.get(1)?.value?.trim() ?: ""
+                        ntpEnabled = timeMode.equals("NTP", ignoreCase = true)
+
+                        val tzMatch = Regex("<timeZone>([^<]+)</timeZone>").find(body)
+                        val rawTz = tzMatch?.groups?.get(1)?.value?.trim() ?: ""
+                        if (rawTz.contains("-07:") || rawTz.contains("-7:") || rawTz.contains("+07:00") || rawTz.contains("GMT+7") || rawTz.contains("Bangkok", ignoreCase = true) || rawTz.contains("Hanoi", ignoreCase = true)) {
+                            tzStr = "GMT+7 (Hà Nội, Băng Cốc)"
+                            isGmt7 = true
+                        } else if (rawTz.contains("-08:") || rawTz.contains("-8:") || rawTz.contains("+08:00") || rawTz.contains("GMT+8") || rawTz.contains("Beijing", ignoreCase = true) || rawTz.contains("CST-8")) {
+                            tzStr = "GMT+8 (Bắc Kinh, Trung Quốc)"
+                            isGmt7 = false
+                        } else if (rawTz.isNotBlank()) {
+                            tzStr = rawTz
+                            isGmt7 = false
+                        }
+                    }
+
+                    // 2. Get NTP Server
+                    val urlNtp = "http://${device.ipv4Address}:$httpPort/ISAPI/System/time/ntpServers/1"
+                    val resNtp = sendHttpRequest(urlNtp, "GET", null, user, pass)
+                    if (resNtp.isSuccess) {
+                        val ntpBody = resNtp.getOrNull() ?: ""
+                        val hostMatch = Regex("<hostName>([^<]+)</hostName>").find(ntpBody)
+                        if (hostMatch != null && hostMatch.groups[1]!!.value.isNotBlank()) {
+                            ntpServer = hostMatch.groups[1]!!.value.trim()
+                        }
+                        if (ntpBody.contains("<enabled>true</enabled>")) {
+                            ntpEnabled = true
+                        }
+                    }
+
+                    if (timeStr.isNotBlank()) {
+                        return@withContext Result.success(DeviceTimeInfo(timeStr.trim(), tzStr, isGmt7, ntpEnabled, ntpServer))
+                    } else if (res.isFailure && res.exceptionOrNull()?.message?.contains("401") == true) {
+                        return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    }
+                }
+                else -> {
+                    // Try Dahua first, then Hikvision
+                    val dUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/global.cgi?action=getCurrentTime"
+                    val dRes = sendHttpRequest(dUrl, "GET", null, user, pass)
+                    if (dRes.isSuccess) {
+                        val body = dRes.getOrNull() ?: ""
+                        val match = Regex("result=(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2})").find(body)
+                        if (match != null) {
+                            return@withContext Result.success(DeviceTimeInfo(match.groups[1]!!.value, "GMT+7 (Hà Nội)", true, true, "vn.pool.ntp.org"))
+                        }
+                    }
+                    val hUrl = "http://${device.ipv4Address}:$httpPort/ISAPI/System/time"
+                    val hRes = sendHttpRequest(hUrl, "GET", null, user, pass)
+                    if (hRes.isSuccess) {
+                        val body = hRes.getOrNull() ?: ""
+                        val match = Regex("<localTime>([^<]+)</localTime>").find(body)
+                        if (match != null) {
+                            val raw = match.groups[1]!!.value.replace("T", " ")
+                            val cleanTime = if (raw.contains("+")) raw.substringBefore("+") else raw
+                            return@withContext Result.success(DeviceTimeInfo(cleanTime.trim(), "GMT+7 (Hà Nội)", true, true, "vn.pool.ntp.org"))
+                        }
+                    }
+                }
+            }
+            Result.failure(Exception("Không thể đọc giờ từ thiết bị. Vui lòng kiểm tra lại mật khẩu hoặc địa chỉ IP."))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Unified Time Synchronization and NTP + GMT+7 Configuration
+     */
+    suspend fun syncTimeAndConfigureNtp(
+        device: CameraDevice,
+        user: String,
+        pass: String,
+        ntpServer: String = "vn.pool.ntp.org",
+        enableNtp: Boolean = true
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val now = Date()
+        val dahuaFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(now)
+        val hikFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.getDefault()).format(now)
+        val httpPort = if (device.httpPort > 0) device.httpPort else 80
+        val sdkPort = if (device.sdkPort > 0) device.sdkPort else 37777
+
+        try {
+            when (device.brand) {
+                DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
+                    // 1. Configure NTP and enforce GMT+7 (In Dahua, Index 12 is GMT+7 Bangkok/Hanoi/Jakarta)
+                    val ntpUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig" +
+                            "&NTP.Address=$ntpServer&NTP.Port=123&NTP.Enable=$enableNtp&NTP.TimeZone=12&NTP.TimeZoneDesc=Bangkok,+Hanoi,+Jakarta&NTP.UpdatePeriod=60"
+                    val ntpRes = sendHttpRequest(ntpUrl, "GET", null, user, pass)
+                    // Sai mật khẩu thì dừng ngay: mỗi lệnh tiếp theo đều bị tính là 1 lần nhập sai → camera Dahua khoá tài khoản sau 5 lần
+                    if (ntpRes.exceptionOrNull()?.message?.contains("401") == true) {
+                        return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    }
+
+                    // Also set Locales.TimeZone = 12 (Used by newer Dahua IPC & Imou firmwares)
+                    val localesUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig&Locales.TimeZone=12"
+                    sendHttpRequest(localesUrl, "GET", null, user, pass)
+
+                    // Also set Locality.TimeZone = 12
+                    val localityUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig&Locality.TimeZone=12"
+                    sendHttpRequest(localityUrl, "GET", null, user, pass)
+
+                    // Also set Time.TimeZone = 12
+                    val timeTzUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig&Time.TimeZone=12"
+                    sendHttpRequest(timeTzUrl, "GET", null, user, pass)
+
+                    // 2. Synchronize current phone time directly via NetSDK SetupDeviceTime
+                    val netSdkRes = com.scanipcamera.app.data.scanner.DahuaNetSdkManager.syncDeviceTime(device.ipv4Address, sdkPort, user, pass, now)
+
+                    // 3. Configure via Dahua NetSDK SetDevConfig (SDK_DEV_NTP_CFG) with tzIndex = 12
+                    //    Chỉ đăng nhập lại khi lần đăng nhập NetSDK trước thành công (tránh thêm lần nhập sai)
+                    if (netSdkRes.isSuccess) {
+                        com.scanipcamera.app.data.scanner.DahuaNetSdkManager.configureNtpAndTimeZone(
+                            ip = device.ipv4Address,
+                            port = sdkPort,
+                            user = user,
+                            pass = pass,
+                            ntpServer = ntpServer,
+                            enableNtp = enableNtp,
+                            tzIndex = 12 // 12 = GMT+7
+                        )
+                    }
+
+                    // 4. Also send CGI General.LocalTime for firmwares that rely on web config
+                    val encodedTime = java.net.URLEncoder.encode(dahuaFormat, "UTF-8")
+                    val timeUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig&General.LocalTime=$encodedTime"
+                    val timeRes = sendHttpRequest(timeUrl, "GET", null, user, pass)
+
+                    // Chỉ báo thành công khi giờ thực sự được đặt (NetSDK OK hoặc CGI trả "OK")
+                    val timeSet = netSdkRes.isSuccess || timeRes.getOrNull()?.contains("OK") == true
+                    if (timeSet) {
+                        return@withContext Result.success("Đã đồng bộ giờ ($dahuaFormat), chuyển múi giờ sang GMT+7 (Hà Nội) và ${if (enableNtp) "kích hoạt NTP: $ntpServer" else "tắt NTP"}!")
+                    } else if (timeRes.isFailure && timeRes.exceptionOrNull()?.message?.contains("401") == true) {
+                        return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    } else {
+                        return@withContext Result.failure(Exception("Không thể đồng bộ: ${timeRes.exceptionOrNull()?.message ?: netSdkRes.exceptionOrNull()?.message ?: "Lỗi kết nối"}"))
+                    }
+                }
+                DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
+                    // 1. Configure NTP Server
+                    val ntpServerXml = """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <NTPServer version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+                            <id>1</id>
+                            <addressingFormatType>hostname</addressingFormatType>
+                            <hostName>$ntpServer</hostName>
+                            <portNo>123</portNo>
+                            <synchronizeInterval>60</synchronizeInterval>
+                        </NTPServer>
+                    """.trimIndent()
+                    val ntpUrl = "http://${device.ipv4Address}:$httpPort/ISAPI/System/time/ntpServers/1"
+                    // (Bật/tắt NTP được điều khiển bằng <timeMode> trong /ISAPI/System/time bên dưới)
+                    val ntpPutRes = sendHttpRequest(ntpUrl, "PUT", ntpServerXml, user, pass)
+                    if (ntpPutRes.exceptionOrNull()?.message?.contains("401") == true) {
+                        return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    }
+
+                    // 2. Set TimeZone to CST-07:00:00 (GMT+7) and timeMode (NTP if enabled, else manual) + localTime
+                    val timeXml = """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <Time version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+                            <timeMode>${if (enableNtp) "NTP" else "manual"}</timeMode>
+                            <localTime>$hikFormat+07:00</localTime>
+                            <timeZone>CST-07:00:00</timeZone>
+                        </Time>
+                    """.trimIndent()
+                    val timeUrl = "http://${device.ipv4Address}:$httpPort/ISAPI/System/time"
+                    var timeRes = sendHttpRequest(timeUrl, "PUT", timeXml, user, pass)
+
+                    // If rejected, try GMT+07:00
+                    if (timeRes.isFailure) {
+                        val timeXmlGmt = """
+                            <?xml version="1.0" encoding="UTF-8"?>
+                            <Time version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+                                <timeMode>${if (enableNtp) "NTP" else "manual"}</timeMode>
+                                <localTime>$hikFormat</localTime>
+                                <timeZone>GMT+07:00</timeZone>
+                            </Time>
+                        """.trimIndent()
+                        timeRes = sendHttpRequest(timeUrl, "PUT", timeXmlGmt, user, pass)
+                    }
+
+                    if (timeRes.isSuccess) {
+                        Result.success("Đã đồng bộ giờ Hikvision ($dahuaFormat), chuyển múi giờ sang GMT+7 và ${if (enableNtp) "kích hoạt NTP: $ntpServer" else "tắt NTP"}!")
+                    } else if (timeRes.isFailure && timeRes.exceptionOrNull()?.message?.contains("401") == true) {
+                        Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    } else {
+                        Result.failure(Exception("Không thể cấu hình giờ Hikvision: ${timeRes.exceptionOrNull()?.message}"))
+                    }
+                }
+                else -> {
+                    val dNtpUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=$ntpServer&NTP.Port=123&NTP.Enable=$enableNtp&NTP.TimeZone=12&NTP.TimeZoneDesc=Bangkok,+Hanoi,+Jakarta"
+                    sendHttpRequest(dNtpUrl, "GET", null, user, pass)
+                    val dTimeUrl = "http://${device.ipv4Address}:$httpPort/cgi-bin/configManager.cgi?action=setConfig&General.LocalTime=${java.net.URLEncoder.encode(dahuaFormat, "UTF-8")}"
+                    val dRes = sendHttpRequest(dTimeUrl, "GET", null, user, pass)
+                    if (dRes.isSuccess) {
+                        Result.success("Đã đồng bộ thời gian và kích hoạt múi giờ GMT+7, NTP: $ntpServer")
+                    } else {
+                        Result.success("Đã gửi lệnh đồng bộ thời gian và NTP GMT+7 tới thiết bị.")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception("Lỗi cấu hình giờ và NTP: ${e.message}"))
+        }
+    }
+suspend fun getCurrentDeviceTime(
         device: CameraDevice,
         user: String,
         pass: String
@@ -525,7 +909,7 @@ class CameraConfigService {
                     }
 
                     // Fallback to global.cgi
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/global.cgi?action=getCurrentTime"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/global.cgi?action=getCurrentTime"
                     val res = sendHttpRequest(url, "GET", null, user, pass)
                     if (res.isSuccess) {
                         val body = res.getOrNull() ?: ""
@@ -536,7 +920,7 @@ class CameraConfigService {
                         }
                     }
                     // Try configManager.cgi
-                    val url2 = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=getConfig&name=General.LocalTime"
+                    val url2 = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=getConfig&name=General.LocalTime"
                     val res2 = sendHttpRequest(url2, "GET", null, user, pass)
                     if (res2.isSuccess) {
                         val body = res2.getOrNull() ?: ""
@@ -551,7 +935,7 @@ class CameraConfigService {
                     }
                 }
                 DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/System/time"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/System/time"
                     val res = sendHttpRequest(url, "GET", null, user, pass)
                     if (res.isSuccess) {
                         val body = res.getOrNull() ?: ""
@@ -568,7 +952,7 @@ class CameraConfigService {
                 }
                 else -> {
                     // Try Dahua endpoint
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/global.cgi?action=getCurrentTime"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/global.cgi?action=getCurrentTime"
                     val res = sendHttpRequest(url, "GET", null, user, pass)
                     if (res.isSuccess) {
                         val body = res.getOrNull() ?: ""
@@ -579,7 +963,7 @@ class CameraConfigService {
                         }
                     }
                     // Try Hikvision endpoint
-                    val urlHik = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/System/time"
+                    val urlHik = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/System/time"
                     val resHik = sendHttpRequest(urlHik, "GET", null, user, pass)
                     if (resHik.isSuccess) {
                         val body = resHik.getOrNull() ?: ""
@@ -626,7 +1010,7 @@ class CameraConfigService {
 
                     // Dahua CGI Time Sync
                     val encodedTime = java.net.URLEncoder.encode(dahuaFormat, "UTF-8")
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig&General.LocalTime=$encodedTime"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig&General.LocalTime=$encodedTime"
                     val res = sendHttpRequest(url, "GET", null, user, pass)
                     if (res.isSuccess && res.getOrNull()?.contains("OK") == true) {
                         Result.success("Đã đồng bộ giờ Camera thành công: $dahuaFormat")
@@ -634,7 +1018,7 @@ class CameraConfigService {
                         Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
                     } else {
                         // Fallback try setting NTP
-                        val ntpUrl = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=pool.ntp.org&NTP.Enable=true&NTP.TimeZone=28"
+                        val ntpUrl = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=pool.ntp.org&NTP.Enable=true&NTP.TimeZone=12"
                         val ntpRes = sendHttpRequest(ntpUrl, "GET", null, user, pass)
                         if (ntpRes.isSuccess) {
                             Result.success("Đã gửi lệnh đồng bộ giờ chuẩn Việt Nam (GMT+7) cho Camera.")
@@ -653,7 +1037,7 @@ class CameraConfigService {
                             <timeZone>CST-7:00:00</timeZone>
                         </Time>
                     """.trimIndent()
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/System/time"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/System/time"
                     val res = sendHttpRequest(url, "PUT", xml, user, pass)
                     if (res.isSuccess) {
                         Result.success("Đã đồng bộ giờ Hikvision thành công: $dahuaFormat")
@@ -665,7 +1049,7 @@ class CameraConfigService {
                 }
                 else -> {
                     // Try Dahua first, then Hikvision
-                    val dUrl = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig&General.LocalTime=${java.net.URLEncoder.encode(dahuaFormat, "UTF-8")}"
+                    val dUrl = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig&General.LocalTime=${java.net.URLEncoder.encode(dahuaFormat, "UTF-8")}"
                     val dRes = sendHttpRequest(dUrl, "GET", null, user, pass)
                     if (dRes.isSuccess && dRes.getOrNull()?.contains("OK") == true) {
                         Result.success("Đã đồng bộ thời gian: $dahuaFormat")
@@ -694,7 +1078,7 @@ class CameraConfigService {
         try {
             when (device.brand) {
                 DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=$ntpServer&NTP.Port=$port&NTP.Enable=true&NTP.TimeZone=28&NTP.UpdatePeriod=60"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=$ntpServer&NTP.Port=$port&NTP.Enable=true&NTP.TimeZone=12&NTP.UpdatePeriod=60"
                     val res = sendHttpRequest(url, "GET", null, user, pass)
                     if (res.isSuccess) {
                         Result.success("Đã cài NTP: $ntpServer (Cập nhật mỗi 60 phút, múi giờ GMT+7).")
@@ -707,15 +1091,15 @@ class CameraConfigService {
                 DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
                     val xml = """
                         <?xml version="1.0" encoding="UTF-8"?>
-                        <NTPInfo version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
-                            <enabled>true</enabled>
+                        <NTPServer version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+                            <id>1</id>
                             <addressingFormatType>hostname</addressingFormatType>
                             <hostName>$ntpServer</hostName>
                             <portNo>$port</portNo>
                             <synchronizeInterval>60</synchronizeInterval>
-                        </NTPInfo>
+                        </NTPServer>
                     """.trimIndent()
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/System/time/ntpServers/1"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/System/time/ntpServers/1"
                     val res = sendHttpRequest(url, "PUT", xml, user, pass)
                     if (res.isSuccess) {
                         Result.success("Đã cài NTP: $ntpServer (Cập nhật mỗi 60 phút).")
@@ -726,7 +1110,7 @@ class CameraConfigService {
                     }
                 }
                 else -> {
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=$ntpServer&NTP.Port=$port&NTP.Enable=true&NTP.TimeZone=28"
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig&NTP.Address=$ntpServer&NTP.Port=$port&NTP.Enable=true&NTP.TimeZone=12"
                     val res = sendHttpRequest(url, "GET", null, user, pass)
                     if (res.isSuccess) {
                         Result.success("Đã cài đặt NTP server: $ntpServer")
@@ -740,6 +1124,30 @@ class CameraConfigService {
         }
     }
 
+    /** Cổng web thực tế (0 = chưa biết → 80). */
+    private fun CameraDevice.webPort(): Int = if (httpPort > 0) httpPort else 80
+
+    /**
+     * Chuyển kết quả HTTP của lệnh setConfig/PUT thành Result cho UI.
+     * Dahua CGI trả HTTP 200 kèm nội dung "Error" khi tham số sai, nên với Dahua phải kiểm tra thân phản hồi có "OK".
+     */
+    private fun toApplyResult(
+        res: Result<String>,
+        requireOkBody: Boolean,
+        successMsg: String,
+        errorPrefix: String
+    ): Result<String> {
+        val err = res.exceptionOrNull()
+        return when {
+            err?.message?.contains("401") == true ->
+                Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+            err != null -> Result.failure(Exception("$errorPrefix: ${err.message}"))
+            requireOkBody && res.getOrNull()?.contains("OK") != true ->
+                Result.failure(Exception("$errorPrefix: thiết bị từ chối (${res.getOrNull()?.trim()?.take(120)})"))
+            else -> Result.success(successMsg)
+        }
+    }
+
     /**
      * Apply Backlight / WDR / Anti-Flicker / Image Adjustment settings
      */
@@ -747,8 +1155,10 @@ class CameraConfigService {
         device: CameraDevice,
         user: String,
         pass: String,
-        settings: CameraImageSettings
+        settings: CameraImageSettings,
+        channel: Int = 1
     ): Result<String> = withContext(Dispatchers.IO) {
+        val ch = if (channel > 0) channel else 1
         try {
             when (device.brand) {
                 DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
@@ -759,18 +1169,23 @@ class CameraConfigService {
                         "HLC" -> "HLC"
                         else -> "Off"
                     }
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig" +
-                            "&VideoInBacklight[0].Mode=$wdrDahuaMode" +
-                            "&VideoInBacklight[0].Value=${settings.wdrLevel}" +
-                            "&VideoIn[0].Brightness=${settings.brightness}" +
-                            "&VideoIn[0].Contrast=${settings.contrast}" +
-                            "&VideoIn[0].Saturation=${settings.saturation}" +
-                            "&VideoIn[0].Sharpness=${settings.sharpness}" +
-                            "&VideoIn[0].Mirror=${settings.mirror}" +
-                            "&VideoIn[0].Flip=${settings.flip}"
+                    val idx = ch - 1
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig" +
+                            "&VideoInBacklight[$idx].Mode=$wdrDahuaMode" +
+                            "&VideoInBacklight[$idx].Value=${settings.wdrLevel}" +
+                            "&VideoIn[$idx].Brightness=${settings.brightness}" +
+                            "&VideoIn[$idx].Contrast=${settings.contrast}" +
+                            "&VideoIn[$idx].Saturation=${settings.saturation}" +
+                            "&VideoIn[$idx].Sharpness=${settings.sharpness}" +
+                            "&VideoIn[$idx].Mirror=${settings.mirror}" +
+                            "&VideoIn[$idx].Flip=${settings.flip}"
 
-                    sendHttpRequest(url, "GET", null, user, pass)
-                    Result.success("Đã áp dụng cấu hình Chống ngược sáng (${settings.wdrMode}) & Hình ảnh thành công!")
+                    val res = sendHttpRequest(url, "GET", null, user, pass)
+                    toApplyResult(
+                        res, requireOkBody = true,
+                        successMsg = "Đã áp dụng cấu hình Chống ngược sáng (${settings.wdrMode}) & Hình ảnh thành công!",
+                        errorPrefix = "Không thể lưu cấu hình hình ảnh"
+                    )
                 }
                 DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
                     // Hikvision ISAPI Backlight & Image
@@ -784,12 +1199,16 @@ class CameraConfigService {
                             </WDR>
                         </Backlight>
                     """.trimIndent()
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/Image/channels/1/backlight"
-                    sendHttpRequest(url, "PUT", xml, user, pass)
-                    Result.success("Đã cài đặt Chống ngược sáng (${settings.wdrMode}) cho camera Hikvision!")
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/Image/channels/$ch/backlight"
+                    val res = sendHttpRequest(url, "PUT", xml, user, pass)
+                    toApplyResult(
+                        res, requireOkBody = false,
+                        successMsg = "Đã cài đặt Chống ngược sáng (${settings.wdrMode}) cho camera Hikvision!",
+                        errorPrefix = "Không thể lưu cấu hình Hikvision"
+                    )
                 }
                 else -> {
-                    Result.success("Đã lưu thiết lập hình ảnh & chống ngược sáng.")
+                    Result.failure(Exception("Chưa hỗ trợ cấu hình hình ảnh cho hãng ${device.brand.displayName}."))
                 }
             }
         } catch (e: Exception) {
@@ -804,47 +1223,78 @@ class CameraConfigService {
         device: CameraDevice,
         user: String,
         pass: String,
-        settings: CameraVideoSettings
+        settings: CameraVideoSettings,
+        channel: Int = 1
     ): Result<String> = withContext(Dispatchers.IO) {
+        val ch = if (channel > 0) channel else 1
         try {
             when (device.brand) {
                 DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                    // Dahua CGI Encode config
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig" +
-                            "&Encode[0].MainFormat[0].Video.Resolution=${settings.resolution}" +
-                            "&Encode[0].MainFormat[0].Video.FPS=${settings.fps}" +
-                            "&Encode[0].MainFormat[0].Video.Compression=${settings.codec}" +
-                            "&Encode[0].MainFormat[0].Video.BitRate=${settings.bitrateKbps}"
+                    // Dahua CGI Encode config ("H.265+" không phải giá trị Compression hợp lệ → gửi "H.265")
+                    val idx = ch - 1
+                    val compression = settings.codec.removeSuffix("+")
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig" +
+                            "&Encode[$idx].MainFormat[0].Video.Resolution=${settings.resolution}" +
+                            "&Encode[$idx].MainFormat[0].Video.FPS=${settings.fps}" +
+                            "&Encode[$idx].MainFormat[0].Video.Compression=$compression" +
+                            "&Encode[$idx].MainFormat[0].Video.BitRate=${settings.bitrateKbps}"
 
-                    sendHttpRequest(url, "GET", null, user, pass)
-                    Result.success("Đã đổi độ phân giải thành ${settings.resolution} (${settings.codec}, ${settings.fps} FPS)!")
+                    val res = sendHttpRequest(url, "GET", null, user, pass)
+                    toApplyResult(
+                        res, requireOkBody = true,
+                        successMsg = "Đã đổi độ phân giải thành ${settings.resolution} (${settings.codec}, ${settings.fps} FPS)!",
+                        errorPrefix = "Không thể đổi độ phân giải"
+                    )
                 }
                 DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
-                    // Hikvision ISAPI streaming channel
+                    // Hikvision ISAPI streaming channel: đọc cấu hình hiện tại rồi chỉ sửa phần Video
+                    // (gửi XML tự dựng sẽ ghi đè tên kênh và các trường khác)
                     val parts = settings.resolution.split("x")
                     val width = parts.getOrNull(0) ?: "1920"
                     val height = parts.getOrNull(1) ?: "1080"
-                    val xml = """
+                    val codecType = if (settings.codec.contains("265")) "H.265" else "H.264"
+                    val frameRate = settings.fps * 100
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/Streaming/channels/${ch}01"
+
+                    val current = sendHttpRequest(url, "GET", null, user, pass)
+                    if (current.exceptionOrNull()?.message?.contains("401") == true) {
+                        return@withContext Result.failure(Exception("Sai mật khẩu! Thiết bị từ chối truy cập (401)."))
+                    }
+                    val currentXml = current.getOrNull()
+                    val xml = if (currentXml != null && currentXml.contains("<StreamingChannel")) {
+                        fun setTag(src: String, tag: String, value: String): String =
+                            Regex("<$tag>[^<]*</$tag>").replace(src) { "<$tag>$value</$tag>" }
+                        var x = currentXml
+                        x = setTag(x, "videoResolutionWidth", width)
+                        x = setTag(x, "videoResolutionHeight", height)
+                        x = setTag(x, "videoCodecType", codecType)
+                        x = setTag(x, "maxFrameRate", frameRate.toString())
+                        x
+                    } else {
+                        """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <StreamingChannel version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
-                            <id>101</id>
-                            <channelName>Camera 01</channelName>
+                            <id>${ch}01</id>
                             <enabled>true</enabled>
                             <Video>
                                 <enabled>true</enabled>
                                 <videoResolutionWidth>$width</videoResolutionWidth>
                                 <videoResolutionHeight>$height</videoResolutionHeight>
-                                <videoCodecType>${if (settings.codec.contains("265")) "H.265" else "H.264"}</videoCodecType>
-                                <maxFrameRate>${settings.fps * 100}</maxFrameRate>
+                                <videoCodecType>$codecType</videoCodecType>
+                                <maxFrameRate>$frameRate</maxFrameRate>
                             </Video>
                         </StreamingChannel>
-                    """.trimIndent()
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/Streaming/channels/101"
-                    sendHttpRequest(url, "PUT", xml, user, pass)
-                    Result.success("Đã cấu hình độ phân giải Hikvision: ${settings.resolution} (${settings.codec})!")
+                        """.trimIndent()
+                    }
+                    val res = sendHttpRequest(url, "PUT", xml, user, pass)
+                    toApplyResult(
+                        res, requireOkBody = false,
+                        successMsg = "Đã cấu hình độ phân giải Hikvision: ${settings.resolution} (${settings.codec})!",
+                        errorPrefix = "Không thể đổi độ phân giải Hikvision"
+                    )
                 }
                 else -> {
-                    Result.success("Đã gửi lệnh thay đổi độ phân giải: ${settings.resolution}")
+                    Result.failure(Exception("Chưa hỗ trợ đổi độ phân giải cho hãng ${device.brand.displayName}."))
                 }
             }
         } catch (e: Exception) {
@@ -864,13 +1314,17 @@ class CameraConfigService {
         try {
             when (device.brand) {
                 DeviceBrand.DAHUA, DeviceBrand.IMOU, DeviceBrand.KBVISION -> {
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/cgi-bin/configManager.cgi?action=setConfig" +
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/cgi-bin/configManager.cgi?action=setConfig" +
                             "&NTP.Address=${settings.ntpServer}" +
                             "&NTP.Port=${settings.ntpPort}" +
                             "&NTP.Enable=${settings.ntpEnabled}" +
-                            "&NTP.TimeZone=28" // GMT+7
-                    sendHttpRequest(url, "GET", null, user, pass)
-                    Result.success("Đã bật máy chủ NTP: ${settings.ntpServer} (Múi giờ GMT+7) thành công!")
+                            "&NTP.TimeZone=12" // GMT+7
+                    val res = sendHttpRequest(url, "GET", null, user, pass)
+                    toApplyResult(
+                        res, requireOkBody = true,
+                        successMsg = "Đã bật máy chủ NTP: ${settings.ntpServer} (Múi giờ GMT+7) thành công!",
+                        errorPrefix = "Không thể lưu NTP"
+                    )
                 }
                 DeviceBrand.HIKVISION, DeviceBrand.EZVIZ -> {
                     val xml = """
@@ -883,12 +1337,16 @@ class CameraConfigService {
                             <synchronizeInterval>60</synchronizeInterval>
                         </NTPServer>
                     """.trimIndent()
-                    val url = "http://${device.ipv4Address}:${device.httpPort}/ISAPI/System/time/ntpServers/1"
-                    sendHttpRequest(url, "PUT", xml, user, pass)
-                    Result.success("Đã thiết lập NTP Hikvision: ${settings.ntpServer}!")
+                    val url = "http://${device.ipv4Address}:${device.webPort()}/ISAPI/System/time/ntpServers/1"
+                    val res = sendHttpRequest(url, "PUT", xml, user, pass)
+                    toApplyResult(
+                        res, requireOkBody = false,
+                        successMsg = "Đã thiết lập NTP Hikvision: ${settings.ntpServer}!",
+                        errorPrefix = "Không thể lưu NTP Hikvision"
+                    )
                 }
                 else -> {
-                    Result.success("Đã thiết lập máy chủ NTP: ${settings.ntpServer}")
+                    Result.failure(Exception("Chưa hỗ trợ cài NTP cho hãng ${device.brand.displayName}."))
                 }
             }
         } catch (e: Exception) {

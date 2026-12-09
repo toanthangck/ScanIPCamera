@@ -34,7 +34,10 @@ class MainActivity : ComponentActivity() {
         // Initialize Dahua official NetSDK native library
         com.scanipcamera.app.data.scanner.DahuaNetSdkManager.init()
 
-        checkAndRequestPermissions()
+        // Chỉ xin quyền và quét lần đầu; Activity tạo lại (đổi giao diện sáng/tối, ngôn ngữ...) không xoá danh sách
+        if (savedInstanceState == null) {
+            checkAndRequestPermissions()
+        }
 
         setContent {
             ScanIPCameraTheme {
@@ -48,6 +51,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setAppVisible(true)
+    }
+
+    override fun onStop() {
+        viewModel.setAppVisible(false)
+        super.onStop()
+    }
+
     private fun checkAndRequestPermissions() {
         val permissionsToRequest = mutableListOf<String>()
 
@@ -55,6 +68,19 @@ class MainActivity : ComponentActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) {
             permissionsToRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                permissionsToRequest.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                permissionsToRequest.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

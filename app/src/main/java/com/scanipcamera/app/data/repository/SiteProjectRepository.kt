@@ -77,15 +77,22 @@ class SiteProjectRepository(private val context: Context) {
             var count = 0
             for (i in 0 until arr.length()) {
                 val pJson = arr.getJSONObject(i)
-                val proj = deserializeProject(pJson)
-                val file = File(projectsDir, "${proj.id}.json")
-                file.writeText(pJson.toString(2), Charsets.UTF_8)
+                val parsed = deserializeProject(pJson)
+                // Không tin id từ file sao lưu: id rỗng sẽ ghi đè lẫn nhau, id chứa "../" ghi ra ngoài thư mục
+                val safeId = parsed.id.takeIf { SAFE_ID_REGEX.matches(it) } ?: java.util.UUID.randomUUID().toString()
+                val proj = if (safeId == parsed.id) parsed else parsed.copy(id = safeId)
+                val file = File(projectsDir, "$safeId.json")
+                file.writeText(serializeProject(proj).toString(2), Charsets.UTF_8)
                 count++
             }
             Result.success(count)
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    companion object {
+        private val SAFE_ID_REGEX = Regex("[A-Za-z0-9_-]{1,64}")
     }
 
     private fun serializeProject(project: SiteProject): JSONObject {

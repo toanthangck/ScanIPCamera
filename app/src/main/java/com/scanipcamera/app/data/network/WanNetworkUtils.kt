@@ -41,19 +41,21 @@ object WanNetworkUtils {
                 readTimeout = 3000
                 requestMethod = "GET"
             }
-            if (conn.responseCode == 200) {
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                val jsonStr = reader.readText()
-                reader.close()
-                val json = JSONObject(jsonStr)
-                if (json.optString("status") == "success") {
-                    return@withContext WanInfo(
-                        ip = json.optString("query"),
-                        isp = json.optString("isp"),
-                        city = json.optString("city"),
-                        country = json.optString("country")
-                    )
+            try {
+                if (conn.responseCode == 200) {
+                    val jsonStr = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val json = JSONObject(jsonStr)
+                    if (json.optString("status") == "success") {
+                        return@withContext WanInfo(
+                            ip = json.optString("query"),
+                            isp = json.optString("isp"),
+                            city = json.optString("city"),
+                            country = json.optString("country")
+                        )
+                    }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (e: Exception) {
             Log.w(TAG, "ip-api failed: ${e.message}")
@@ -67,15 +69,17 @@ object WanNetworkUtils {
                 readTimeout = 3000
                 requestMethod = "GET"
             }
-            if (conn.responseCode == 200) {
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                val jsonStr = reader.readText()
-                reader.close()
-                val json = JSONObject(jsonStr)
-                val ip = json.optString("ip")
-                if (ip.isNotBlank()) {
-                    return@withContext WanInfo(ip = ip)
+            try {
+                if (conn.responseCode == 200) {
+                    val jsonStr = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val json = JSONObject(jsonStr)
+                    val ip = json.optString("ip")
+                    if (ip.isNotBlank()) {
+                        return@withContext WanInfo(ip = ip)
+                    }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (e: Exception) {
             Log.w(TAG, "ipify fallback failed: ${e.message}")
@@ -109,10 +113,14 @@ object WanNetworkUtils {
                 readTimeout = 4000
                 setRequestProperty("User-Agent", "ScanIPCamera-Mobile")
             }
-            if (conn.responseCode == 200) {
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                val resp = reader.readText()
-                reader.close()
+            val resp = try {
+                if (conn.responseCode == 200) {
+                    BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                } else null
+            } finally {
+                conn.disconnect()
+            }
+            if (resp != null) {
                 val json = JSONObject(resp)
                 val isOpen = json.optBoolean("status") || json.optString("status").equals("open", ignoreCase = true)
                 return@withContext WanPortCheckResult(

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -18,11 +19,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.scanipcamera.app.data.config.CameraConfigService
+import com.scanipcamera.app.data.config.DeviceTimeInfo
 import com.scanipcamera.app.data.model.CameraDevice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,63 +48,76 @@ fun TimeSyncDialog(
     val coroutineScope = rememberCoroutineScope()
     val configService = remember { CameraConfigService() }
 
+    var username by remember { mutableStateOf(currentUsername.ifBlank { "admin" }) }
+    var password by remember { mutableStateOf(currentPassword) }
+    var passwordVisible by remember { mutableStateOf(false) }
+
     var isCheckingTime by remember { mutableStateOf(false) }
     var isOperating by remember { mutableStateOf(false) }
+    var operationStatus by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successMessage by remember { mutableStateOf<String?>(null) }
 
-    var deviceTimeStr by remember { mutableStateOf<String?>(null) }
+    var timeInfo by remember { mutableStateOf<DeviceTimeInfo?>(null) }
     var phoneTimeStr by remember {
         mutableStateOf(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()))
     }
     var offsetSeconds by remember { mutableStateOf<Long?>(null) }
 
+    var enableNtp by remember { mutableStateOf(true) }
     var selectedNtpServer by remember { mutableStateOf("vn.pool.ntp.org") }
+    // Người dùng đã tự chỉnh NTP thì không ghi đè bằng cấu hình đọc từ thiết bị
+    var userTouchedNtp by remember { mutableStateOf(false) }
 
     val popularNtpServers = remember {
         listOf(
             "vn.pool.ntp.org" to "Việt Nam (Khuyên dùng)",
+            "time.google.com" to "Google NTP (Cực chuẩn)",
             "pool.ntp.org" to "NTP Toàn Cầu",
-            "time.google.com" to "Google NTP",
             "time.windows.com" to "Microsoft NTP",
             "time.cloudflare.com" to "Cloudflare NTP",
             "asia.pool.ntp.org" to "Châu Á NTP"
         )
     }
 
-    // Function to read device time and compute offset using credentials from main screen
+    // Function to read detailed device time, timezone, and NTP configuration
     fun checkDeviceTime() {
-        if (currentPassword.isBlank()) {
-            errorMessage = "Vui lòng nhập mật khẩu trên màn hình chính để đồng bộ giờ thiết bị!"
+        if (password.isBlank()) {
+            errorMessage = "Vui lòng nhập mật khẩu thiết bị để kiểm tra và đồng bộ giờ!"
             return
         }
         isCheckingTime = true
         errorMessage = null
-        successMessage = null
 
         coroutineScope.launch {
             val phoneNow = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
             phoneTimeStr = phoneNow
 
-            val result = configService.getCurrentDeviceTime(device, currentUsername.trim(), currentPassword.trim())
+            val result = configService.getDetailedDeviceTimeInfo(device, username.trim(), password.trim())
             isCheckingTime = false
 
             if (result.isSuccess) {
-                val dTime = result.getOrNull() ?: ""
-                deviceTimeStr = dTime
-                try {
-                    val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-                    val devDate = sdf.parse(dTime)
-                    val phoneDate = sdf.parse(phoneNow)
-                    if (devDate != null && phoneDate != null) {
-                        offsetSeconds = abs((phoneDate.time - devDate.time) / 1000)
+                val info = result.getOrNull()
+                timeInfo = info
+                if (info != null && info.localTime.isNotBlank()) {
+                    try {
+                        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                        val devDate = sdf.parse(info.localTime)
+                        val phoneDate = sdf.parse(phoneNow)
+                        if (devDate != null && phoneDate != null) {
+                            offsetSeconds = abs((phoneDate.time - devDate.time) / 1000)
+                        }
+                    } catch (e: Exception) {
+                        offsetSeconds = null
                     }
-                } catch (e: Exception) {
-                    offsetSeconds = null
+                    // Chỉ điền sẵn máy chủ NTP; giữ enableNtp = true để nút "Kích hoạt NTP" đúng ý nghĩa
+                    if (!userTouchedNtp && info.ntpServer.isNotBlank()) {
+                        selectedNtpServer = info.ntpServer
+                    }
                 }
             } else {
-                errorMessage = result.exceptionOrNull()?.message ?: "Không thể kết nối tới thiết bị!"
-                deviceTimeStr = null
+                errorMessage = result.exceptionOrNull()?.message ?: "Không thể kết nối đọc giờ thiết bị!"
+                timeInfo = null
                 offsetSeconds = null
             }
         }
@@ -117,7 +135,7 @@ fun TimeSyncDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.90f),
+                .fillMaxHeight(0.92f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
@@ -127,7 +145,7 @@ fun TimeSyncDialog(
                     .fillMaxSize()
                     .padding(16.dp)
             ) {
-                // Header
+                // 1. Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -137,7 +155,7 @@ fun TimeSyncDialog(
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(42.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -156,7 +174,7 @@ fun TimeSyncDialog(
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "${device.brand.displayName} • ${device.ipv4Address}:${device.httpPort} (${device.model.ifEmpty { "Camera IP" }})",
+                                text = "${device.brand.displayName} • ${device.ipv4Address}:${if (device.httpPort > 0) device.httpPort else 80} (${device.model.ifEmpty { "Camera/Đầu ghi" }})",
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -167,7 +185,10 @@ fun TimeSyncDialog(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
 
                 Column(
                     modifier = Modifier
@@ -175,45 +196,95 @@ fun TimeSyncDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Credentials source badge (Taken directly from main screen)
+                    // 2. Authentication Bar
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.VpnKey, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Xác thực: $currentUsername (Mật khẩu lấy từ màn hình chính)",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            IconButton(
-                                onClick = { checkDeviceTime() },
-                                modifier = Modifier.size(28.dp),
-                                enabled = !isCheckingTime
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Kiểm tra lại", modifier = Modifier.size(16.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.VpnKey, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Tài khoản kết nối thiết bị:",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { checkDeviceTime() },
+                                    modifier = Modifier.size(28.dp),
+                                    enabled = !isCheckingTime && !isOperating
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Kiểm tra lại", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = username,
+                                    onValueChange = { username = it },
+                                    label = { Text("Tài khoản", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
+                                )
+
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = { Text("Mật khẩu", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                            Icon(
+                                                imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    modifier = Modifier.weight(1.3f),
+                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
+                                )
+
+                                Button(
+                                    onClick = { checkDeviceTime() },
+                                    modifier = Modifier.height(48.dp),
+                                    enabled = !isCheckingTime && !isOperating && password.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    contentPadding = PaddingValues(horizontal = 12.dp)
+                                ) {
+                                    if (isCheckingTime) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                                    } else {
+                                        Text("Đọc giờ", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Loading Indicator
+                    // Loading State
                     if (isCheckingTime) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -221,7 +292,7 @@ fun TimeSyncDialog(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text("Đang kết nối & đọc giờ thực tế từ thiết bị...", fontSize = 12.sp)
+                                Text("Đang truy vấn thời gian, múi giờ và cấu hình NTP từ thiết bị...", fontSize = 11.5.sp)
                             }
                         }
                     }
@@ -231,35 +302,24 @@ fun TimeSyncDialog(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f)
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = errorMessage!!,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 16.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                                 Text(
-                                    text = "💡 Lưu ý: Hãy đảm bảo bạn đã điền đúng mật khẩu của thiết bị ở thanh đầu màn hình chính.",
+                                    text = "💡 Lưu ý: Đảm bảo bạn đã điền đúng mật khẩu camera/đầu ghi ở ô trên rồi ấn \"Đọc giờ\".",
                                     fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
                                 )
-                                Button(
-                                    onClick = { checkDeviceTime() },
-                                    modifier = Modifier.align(Alignment.End).height(32.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Thử kết nối lại", fontSize = 11.sp)
-                                }
                             }
                         }
                     }
@@ -288,8 +348,9 @@ fun TimeSyncDialog(
                         }
                     }
 
-                    // Dual Clock Comparison Display (Camera Clock vs Phone Clock)
-                    if (deviceTimeStr != null) {
+                    // 3. Dual Clock Real-time Comparison Display
+                    val localTime = timeInfo?.localTime
+                    if (localTime != null && localTime.isNotBlank()) {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -300,12 +361,32 @@ fun TimeSyncDialog(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = "SO SÁNH THỜI GIAN THỰC TẾ",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "1. SO SÁNH GIỜ CAMERA & ĐIỆN THOẠI",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    val isAccurate = offsetSeconds != null && offsetSeconds!! <= 3
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isAccurate) Color(0xFF10B981).copy(alpha = 0.2f) else Color(0xFFEF4444).copy(alpha = 0.18f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isAccurate) Color(0xFF059669) else Color(0xFFDC2626))
+                                    ) {
+                                        Text(
+                                            text = if (isAccurate) "✓ Giờ chuẩn xác" else "⚠️ Đang bị lệch",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAccurate) Color(0xFF047857) else Color(0xFFB91C1C),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -329,14 +410,14 @@ fun TimeSyncDialog(
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                text = deviceTimeStr!!.substringAfter(" ", deviceTimeStr!!),
+                                                text = localTime.substringAfter(" ", localTime),
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontFamily = FontFamily.Monospace,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                             Text(
-                                                text = deviceTimeStr!!.substringBefore(" "),
+                                                text = localTime.substringBefore(" "),
                                                 fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -376,40 +457,38 @@ fun TimeSyncDialog(
                                     }
                                 }
 
-                                // Offset Badge & Sync Decision
+                                // Offset Badge & Explanation
                                 if (offsetSeconds != null) {
                                     val offset = offsetSeconds!!
-                                    if (offset <= 5) {
-                                        // Accurate
+                                    if (offset <= 3) {
                                         Surface(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(8.dp),
-                                            color = Color(0xFF10B981).copy(alpha = 0.15f),
-                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981))
+                                            color = Color(0xFF10B981).copy(alpha = 0.12f),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.5f))
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(20.dp))
+                                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Column {
                                                     Text(
-                                                        text = "✓ Thời gian thiết bị ĐÃ CHUẨN XÁC (Lệch ${offset}s)",
+                                                        text = "Khớp chuẩn với điện thoại (Lệch ${offset}s)",
                                                         color = Color(0xFF047857),
                                                         fontWeight = FontWeight.Bold,
-                                                        fontSize = 12.sp
+                                                        fontSize = 11.5.sp
                                                     )
                                                     Text(
-                                                        text = "Giờ camera khớp hoàn toàn với điện thoại. Bạn không cần phải đồng bộ lại!",
+                                                        text = "Thời gian giữa thiết bị và điện thoại hoàn toàn khớp nhau!",
                                                         color = Color(0xFF065F46),
-                                                        fontSize = 10.5.sp
+                                                        fontSize = 10.sp
                                                     )
                                                 }
                                             }
                                         }
                                     } else {
-                                        // Out of sync
                                         val minutes = offset / 60
                                         val seconds = offset % 60
                                         val diffStr = if (minutes > 0) "$minutes phút $seconds giây" else "$seconds giây"
@@ -418,61 +497,27 @@ fun TimeSyncDialog(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(8.dp),
                                             color = Color(0xFFEF4444).copy(alpha = 0.12f),
-                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f))
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f))
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(20.dp))
+                                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Column {
                                                     Text(
-                                                        text = "⚠️ Thiết bị đang lệch $diffStr",
+                                                        text = "⚠️ Thiết bị đang lệch $diffStr so với điện thoại!",
                                                         color = Color(0xFFB91C1C),
                                                         fontWeight = FontWeight.Bold,
-                                                        fontSize = 12.sp
+                                                        fontSize = 11.5.sp
                                                     )
                                                     Text(
-                                                        text = "Thời gian sai lệch có thể khiến đầu ghi lưu sai mốc thời gian hoặc khó tra cứu video sự kiện.",
+                                                        text = "Cần đồng bộ lại để lưu trữ video và trích xuất sự kiện đúng mốc thời gian.",
                                                         color = Color(0xFF991B1B),
-                                                        fontSize = 10.5.sp
+                                                        fontSize = 10.sp
                                                     )
                                                 }
-                                            }
-                                        }
-
-                                        // Big Sync Button
-                                        Button(
-                                            onClick = {
-                                                isOperating = true
-                                                errorMessage = null
-                                                successMessage = null
-                                                coroutineScope.launch {
-                                                    val res = configService.syncCameraTimeToPhone(device, currentUsername.trim(), currentPassword.trim())
-                                                    isOperating = false
-                                                    if (res.isSuccess) {
-                                                        successMessage = res.getOrNull()
-                                                        delay(500)
-                                                        checkDeviceTime()
-                                                    } else {
-                                                        errorMessage = res.exceptionOrNull()?.message ?: "Lỗi đồng bộ giờ!"
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                                            enabled = !isOperating,
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            if (isOperating) {
-                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text("Đang đồng bộ giờ...", fontSize = 12.sp)
-                                            } else {
-                                                Icon(Icons.Default.Update, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("ĐỒNG BỘ THEO GIỜ ĐIỆN THOẠI NGAY", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -481,7 +526,111 @@ fun TimeSyncDialog(
                         }
                     }
 
-                    // NTP Server Configuration
+                    // 4. Timezone Inspection & GMT+7 Verification Card
+                    timeInfo?.let { info ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "2. KIỂM TRA MÚI GIỜ (TIMEZONE)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (info.isGmt7) Color(0xFF10B981).copy(alpha = 0.2f) else Color(0xFFF59E0B).copy(alpha = 0.2f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, if (info.isGmt7) Color(0xFF059669) else Color(0xFFD97706))
+                                    ) {
+                                        Text(
+                                            text = if (info.isGmt7) "✓ GMT+7 Chuẩn" else "⚠️ Khác GMT+7",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (info.isGmt7) Color(0xFF047857) else Color(0xFFB45309),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+
+                                if (info.isGmt7) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFF10B981).copy(alpha = 0.12f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = "Múi giờ hiện tại: ${info.timezone}",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF047857)
+                                                )
+                                                Text(
+                                                    text = "Thiết bị đang chạy đúng chuẩn múi giờ GMT+7 Việt Nam (Hà Nội, Băng Cốc).",
+                                                    fontSize = 10.sp,
+                                                    color = Color(0xFF065F46)
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFF59E0B).copy(alpha = 0.15f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(20.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = "Múi giờ hiện tại: ${info.timezone} (Chưa chuẩn!)",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFB45309)
+                                                )
+                                                Text(
+                                                    text = "Múi giờ khác GMT+7 sẽ làm giờ bị nhảy sai. Khi bạn bấm Đồng bộ, hệ thống sẽ TỰ ĐỘNG CHUYỂN VỀ GMT+7 (Hà Nội).",
+                                                    fontSize = 10.sp,
+                                                    color = Color(0xFF92400E)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. NTP Configuration & Selection Card
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -492,30 +641,100 @@ fun TimeSyncDialog(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column {
-                                    Text(
-                                        text = "CẤU HÌNH MÁY CHỦ THỜI GIAN NTP",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "Thiết bị sẽ tự động đồng bộ giờ chuẩn liên tục qua Internet",
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column {
+                                        Text(
+                                            text = "3. CẤU HÌNH MÁY CHỦ NTP & BẬT TỰ ĐỘNG",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "Tự động đồng bộ giờ chuẩn liên tục qua mạng Internet",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            // NTP Enable Switch
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = "Kích hoạt đồng bộ NTP tự động (Auto NTP)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (enableNtp) "Bật: Thiết bị tự động lấy giờ chuẩn từ NTP Server" else "Tắt: Thiết bị chỉ chạy theo đồng hồ phần cứng nội bộ",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = enableNtp,
+                                        onCheckedChange = {
+                                            enableNtp = it
+                                            userTouchedNtp = true
+                                        },
+                                        modifier = Modifier.height(24.dp)
                                     )
                                 }
                             }
 
+                            // Current NTP Status on device
+                            timeInfo?.let { info ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Trạng thái trên máy: ${if (info.ntpEnabled) "ĐANG BẬT" else "ĐANG TẮT"} • Server hiện tại: ${info.ntpServer}",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            // NTP Server Input
                             OutlinedTextField(
                                 value = selectedNtpServer,
-                                onValueChange = { selectedNtpServer = it },
+                                onValueChange = {
+                                    selectedNtpServer = it
+                                    userTouchedNtp = true
+                                },
                                 label = { Text("Địa chỉ Máy chủ NTP (NTP Server)") },
                                 placeholder = { Text("vn.pool.ntp.org") },
                                 singleLine = true,
+                                enabled = enableNtp,
                                 modifier = Modifier.fillMaxWidth(),
                                 textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
                             )
@@ -523,7 +742,7 @@ fun TimeSyncDialog(
                             // List of popular NTP chips
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "Các máy chủ NTP phổ biến & ổn định nhất:",
+                                    text = "Chọn nhanh máy chủ NTP uy tín trong danh sách:",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -536,7 +755,11 @@ fun TimeSyncDialog(
                                     popularNtpServers.forEach { (host, label) ->
                                         FilterChip(
                                             selected = selectedNtpServer == host,
-                                            onClick = { selectedNtpServer = host },
+                                            onClick = {
+                                                selectedNtpServer = host
+                                                enableNtp = true
+                                                userTouchedNtp = true
+                                            },
                                             label = {
                                                 Text(
                                                     text = "$host ($label)",
@@ -550,7 +773,7 @@ fun TimeSyncDialog(
                                 }
                             }
 
-                            // Notice for GMT+7
+                            // Enforce GMT+7 note
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(6.dp),
@@ -563,62 +786,128 @@ fun TimeSyncDialog(
                                     Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Múi giờ cài đặt mặc định: GMT+7 (Hà Nội, Băng Cốc, Jakarta). Chu kỳ cập nhật: 60 phút.",
+                                        text = "✓ Khi lưu, hệ thống tự động thiết lập Múi giờ GMT+7 (Hà Nội, Băng Cốc) và chu kỳ cập nhật 60 phút.",
                                         fontSize = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
+                        }
+                    }
 
-                            // Save NTP Button
+                    // 6. Action Execution
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Primary Button: SYNC TIME + SET GMT+7 + ENABLE NTP
                             Button(
                                 onClick = {
-                                    if (currentPassword.isBlank()) {
-                                        errorMessage = "Vui lòng nhập mật khẩu trên màn hình chính để lưu cấu hình NTP!"
+                                    if (password.isBlank()) {
+                                        errorMessage = "Vui lòng nhập mật khẩu thiết bị trước khi đồng bộ!"
                                         return@Button
                                     }
                                     isOperating = true
+                                    operationStatus = "Đang đồng bộ giờ theo điện thoại, chỉnh múi giờ GMT+7 và kích hoạt NTP..."
                                     errorMessage = null
                                     successMessage = null
                                     coroutineScope.launch {
-                                        val res = configService.configureNtpServer(
+                                        val res = configService.syncTimeAndConfigureNtp(
                                             device = device,
+                                            user = username.trim(),
+                                            pass = password.trim(),
                                             ntpServer = selectedNtpServer.trim(),
-                                            port = 123,
-                                            user = currentUsername.trim(),
-                                            pass = currentPassword.trim()
+                                            enableNtp = enableNtp
                                         )
                                         isOperating = false
+                                        operationStatus = ""
                                         if (res.isSuccess) {
                                             successMessage = res.getOrNull()
-                                            Toast.makeText(context, "Đã lưu cài đặt NTP thành công!", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Đã đồng bộ giờ & cài đặt NTP GMT+7 thành công!", Toast.LENGTH_SHORT).show()
+                                            delay(500)
+                                            checkDeviceTime()
                                         } else {
-                                            errorMessage = res.exceptionOrNull()?.message ?: "Lỗi cấu hình NTP!"
+                                            errorMessage = res.exceptionOrNull()?.message ?: "Lỗi đồng bộ giờ và cấu hình NTP!"
                                         }
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().height(40.dp),
-                                enabled = !isOperating && selectedNtpServer.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                enabled = !isOperating && !isCheckingTime,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 if (isOperating) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Đang lưu cấu hình NTP...", fontSize = 12.sp)
+                                    Text(operationStatus.ifEmpty { "Đang xử lý..." }, fontSize = 11.5.sp)
                                 } else {
-                                    Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("LƯU CẤU HÌNH NTP CHO THIẾT BỊ", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(
+                                        text = "ĐỒNG BỘ GIỜ & KÍCH HOẠT NTP GMT+7 NGAY",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    )
                                 }
+                            }
+
+                            // Secondary Quick Sync Button: Phone RTC sync only
+                            OutlinedButton(
+                                onClick = {
+                                    if (password.isBlank()) {
+                                        errorMessage = "Vui lòng nhập mật khẩu thiết bị trước khi đồng bộ!"
+                                        return@OutlinedButton
+                                    }
+                                    isOperating = true
+                                    operationStatus = "Đang đẩy giờ điện thoại vào thiết bị..."
+                                    errorMessage = null
+                                    successMessage = null
+                                    coroutineScope.launch {
+                                        val res = configService.syncCameraTimeToPhone(
+                                            device = device,
+                                            user = username.trim(),
+                                            pass = password.trim()
+                                        )
+                                        isOperating = false
+                                        operationStatus = ""
+                                        if (res.isSuccess) {
+                                            successMessage = res.getOrNull()
+                                            Toast.makeText(context, "Đã đẩy giờ điện thoại vào thiết bị!", Toast.LENGTH_SHORT).show()
+                                            delay(500)
+                                            checkDeviceTime()
+                                        } else {
+                                            errorMessage = res.exceptionOrNull()?.message ?: "Lỗi đồng bộ giờ điện thoại!"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp),
+                                enabled = !isOperating && !isCheckingTime,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Update, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Chỉ đẩy giờ điện thoại vào thiết bị (RTC Sync)", fontSize = 11.sp)
                             }
                         }
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
 
-                // Bottom Close button
+                // 7. Footer Close Button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End

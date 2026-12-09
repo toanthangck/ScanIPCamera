@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.scanipcamera.app.data.model.CameraDevice
+import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.NetworkConfigPayload
 
 @Composable
@@ -41,9 +42,14 @@ fun BatchConfigDialog(
     var gateway by remember { mutableStateOf(phoneGateway.ifEmpty { "192.168.1.1" }) }
     var password by remember { mutableStateOf(defaultPassword) }
 
-    // Initially select all devices
+    // Initially select all devices (chỉ chọn sẵn thiết bị mới xuất hiện, không ghi đè lựa chọn của người dùng)
+    val knownDeviceIds = remember { mutableSetOf<String>() }
     LaunchedEffect(devices) {
-        devices.forEach { dev -> selectedDevices[dev.id] = true }
+        devices.forEach { dev ->
+            if (knownDeviceIds.add(dev.id) && !selectedDevices.containsKey(dev.id)) {
+                selectedDevices[dev.id] = true
+            }
+        }
     }
 
     val selectedList = remember(devices, selectedDevices.toMap()) {
@@ -55,18 +61,45 @@ fun BatchConfigDialog(
     var editingDeviceForIp by remember { mutableStateOf<CameraDevice?>(null) }
     var editingIpText by remember { mutableStateOf("") }
 
-    // Helper to compute effective IP for a device (custom or auto-assigned)
+    // Gán IP cho toàn bộ thiết bị đã chọn một lần: bỏ qua IP đang dùng trong mạng, IP tùy chỉnh và Gateway,
+    // không bao giờ gán trùng (thiết bị không còn IP trống sẽ nhận chuỗi rỗng)
+    val assignedIps: Map<String, String> = remember(selectedList, startIp, gateway, devices, customIps.toMap()) {
+        val result = mutableMapOf<String, String>()
+        val used = mutableSetOf<String>()
+        used.addAll(devices.map { it.ipv4Address.trim() })
+        used.addAll(customIps.values.map { it.trim() }.filter { it.isNotBlank() })
+        used.add(gateway.trim())
+        val parts = startIp.trim().split(".")
+        val prefix = if (parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}." else ""
+        var octet = if (parts.size == 4) (parts[3].toIntOrNull() ?: 200).coerceIn(1, 255) else 255
+        selectedList.forEach { dev ->
+            val custom = customIps[dev.id]?.trim()
+            if (!custom.isNullOrBlank()) {
+                result[dev.id] = custom
+            } else {
+                while (octet <= 254 && "$prefix$octet" in used) octet++
+                if (prefix.isNotEmpty() && octet <= 254) {
+                    val ip = "$prefix$octet"
+                    used.add(ip)
+                    result[dev.id] = ip
+                    octet++
+                } else {
+                    result[dev.id] = ""
+                }
+            }
+        }
+        result
+    }
+    val hasInvalidAssignment = remember(assignedIps) {
+        val values = assignedIps.values
+        values.any { it.isBlank() } || values.toSet().size != values.size
+    }
+
+    // Helper to get effective IP for a device (custom or auto-assigned)
+    @Suppress("UNUSED_PARAMETER")
     fun getEffectiveIp(dev: CameraDevice, index: Int): String {
         customIps[dev.id]?.let { if (it.isNotBlank()) return it }
-        val parts = startIp.split(".")
-        return if (parts.size == 4) {
-            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}."
-            val startOctet = parts[3].toIntOrNull() ?: 200
-            val newOctet = (startOctet + index).coerceAtMost(254)
-            "$prefix$newOctet"
-        } else {
-            startIp
-        }
+        return assignedIps[dev.id] ?: ""
     }
 
     Dialog(
@@ -263,7 +296,7 @@ fun BatchConfigDialog(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = effectiveIp,
+                                                    text = effectiveIp.ifBlank { "Hết IP trống!" },
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     fontFamily = FontFamily.Monospace,
@@ -309,14 +342,19 @@ fun BatchConfigDialog(
                                     newIp = effectiveIp,
                                     newSubnetMask = subnetMask,
                                     newGateway = gateway,
-                                    newPort = dev.httpPort,
+                                    newPort = when {
+                                        dev.sdkPort > 0 -> dev.sdkPort
+                                        dev.brand == DeviceBrand.HIKVISION || dev.brand == DeviceBrand.EZVIZ -> 8000
+                                        dev.brand == DeviceBrand.XIONGMAI -> 34567
+                                        else -> 37777
+                                    },
                                     isDhcp = false,
                                     currentPassword = password
                                 )
                             }
                             onApplyBatch(payloads)
                         },
-                        enabled = selectedList.isNotEmpty() && startIp.isNotBlank(),
+                        enabled = selectedList.isNotEmpty() && startIp.isNotBlank() && !hasInvalidAssignment,
                         modifier = Modifier.weight(1.5f).height(42.dp),
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))

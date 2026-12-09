@@ -18,6 +18,8 @@ import com.company.NetSDK.NET_RECORD_TYPE
 import com.company.NetSDK.NET_TIME
 import com.company.PlaySDK.Constants
 import com.company.PlaySDK.IPlaySDK
+import android.os.Handler
+import android.os.Looper
 import com.scanipcamera.app.data.scanner.DahuaNetSdkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,10 +36,13 @@ class DahuaPlaybackManager {
         private const val STREAM_BUFFER_SIZE = 1024 * 1024 * 2
     }
 
-    private var loginHandle: Long = 0L
-    private var playHandle: Long = 0L
-    private var playPort: Int = -1
-    private var downloadHandle: Long = 0L
+    @Volatile private var loginHandle: Long = 0L
+    @Volatile private var playHandle: Long = 0L
+    @Volatile private var playPort: Int = -1
+    @Volatile private var downloadHandle: Long = 0L
+
+    // NetSDK callbacks run on native worker threads; UI callbacks must be posted to the main thread
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     // Credentials cache for independent search sessions
     private var currentIp: String = ""
@@ -136,14 +141,15 @@ class DahuaPlaybackManager {
             }
             IPlaySDK.InitSurface(playPort, surfaceView)
 
+            // Stream open mode must be set before PLAYOpenStream
+            IPlaySDK.PLAYSetStreamOpenMode(playPort, Constants.STREAME_FILE)
+
             // Setup Stream
             val openStream = IPlaySDK.PLAYOpenStream(playPort, null, 0, STREAM_BUFFER_SIZE)
             if (openStream == 0) {
                 Log.e(TAG, "PLAYOpenStream failed: ${IPlaySDK.PLAYGetLastError(playPort)}")
                 return@withContext false
             }
-
-            IPlaySDK.PLAYSetStreamOpenMode(playPort, Constants.STREAME_FILE)
 
             val play = IPlaySDK.PLAYPlay(playPort, surfaceView)
             if (play == 0) {
@@ -162,7 +168,8 @@ class DahuaPlaybackManager {
 
             val targetPort = playPort
             this@DahuaPlaybackManager.dataCallback = CB_fDataCallBack { _, dwDataType, buffer, dwBufSize ->
-                if (playHandle != 0L && playPort >= 0 && dwDataType == 0 && buffer != null) {
+                // Do not gate on playHandle: data (incl. file header) may arrive before PlayBackByTimeEx returns
+                if (targetPort >= 0 && dwDataType == 0 && buffer != null) {
                     try {
                         IPlaySDK.PLAYInputData(targetPort, buffer, dwBufSize)
                     } catch (t: Throwable) {
@@ -273,18 +280,22 @@ class DahuaPlaybackManager {
         INetSDK.SetDeviceMode(loginHandle, EM_USEDEV_MODE.SDK_RECORD_STREAM_TYPE, 0)
 
         this.downloadCallback = CB_fTimeDownLoadPosCallBack { _, dwTotalSize, dwDownLoadSize, _, _ ->
-            if (dwDownLoadSize == -1) {
-                // Completed
-                stopDownload()
-                onProgress(100)
-                onFinished(true, "Tải đoạn video thành công!")
-            } else if (dwTotalSize > 0) {
-                val pct = ((dwDownLoadSize.toLong() * 100) / dwTotalSize).toInt()
-                onProgress(minOf(pct, 99))
-                if (dwDownLoadSize >= dwTotalSize) {
-                    stopDownload()
-                    onProgress(100)
-                    onFinished(true, "Tải đoạn video thành công!")
+            // Invoked on a NetSDK native thread: never touch UI (Toast) or call StopDownload here.
+            val finished = dwDownLoadSize == -1 || (dwTotalSize > 0 && dwDownLoadSize >= dwTotalSize)
+            val pct = when {
+                finished -> 100
+                dwTotalSize > 0 -> minOf(((dwDownLoadSize.toLong() * 100) / dwTotalSize).toInt(), 99)
+                else -> -1
+            }
+            mainHandler.post {
+                if (finished) {
+                    if (downloadHandle != 0L) {
+                        stopDownload()
+                        onProgress(100)
+                        onFinished(true, "Tải đoạn video thành công!")
+                    }
+                } else if (pct >= 0 && downloadHandle != 0L) {
+                    onProgress(pct)
                 }
             }
         }
@@ -302,6 +313,7 @@ class DahuaPlaybackManager {
         )
 
         if (downloadHandle == 0L) {
+            downloadCallback = null
             val err = INetSDK.GetLastError()
             onFinished(false, "Khởi tạo tải video thất bại (Mã lỗi: $err)")
             return false
@@ -455,21 +467,24 @@ class DahuaPlaybackManager {
             Log.d(TAG, "Querying record files for channel $channel, month $month/$year (1..$maxDay)")
             val findHandle = INetSDK.FindFile(activeHandle, channel, EM_QUERY_RECORD_TYPE.EM_RECORD_TYPE_ALL, null, startTime, endTime, true, 4000)
             if (findHandle != 0L) {
-                val fileInfo = NET_RECORDFILE_INFO()
                 var count = 0
-                while (count < 2000) {
-                    val ret = INetSDK.FindNextFile(findHandle, fileInfo)
-                    if (ret > 0) {
-                        val d = fileInfo.starttime?.dwDay?.toInt() ?: 0
-                        if (d in 1..maxDay) {
-                            recordedDays.add(d)
+                try {
+                    val fileInfo = NET_RECORDFILE_INFO()
+                    while (count < 2000) {
+                        val ret = INetSDK.FindNextFile(findHandle, fileInfo)
+                        if (ret > 0) {
+                            val d = fileInfo.starttime?.dwDay?.toInt() ?: 0
+                            if (d in 1..maxDay) {
+                                recordedDays.add(d)
+                            }
+                            count++
+                        } else {
+                            break
                         }
-                        count++
-                    } else {
-                        break
                     }
+                } finally {
+                    INetSDK.FindClose(findHandle)
                 }
-                INetSDK.FindClose(findHandle)
                 Log.d(TAG, "FindFile found $count files across ${recordedDays.size} days")
             } else {
                 Log.w(TAG, "FindFile returned 0, error=${INetSDK.GetLastError()}")

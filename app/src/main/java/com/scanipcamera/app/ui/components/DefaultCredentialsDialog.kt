@@ -26,8 +26,8 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 fun DefaultCredentialsDialog(
     currentUsername: String = "admin",
-    currentCameraPassword: String = "admin123",
-    currentNvrPassword: String = "admin12345",
+    currentCameraPassword: String = "",
+    currentNvrPassword: String = "",
     onDismiss: () -> Unit,
     onSave: (username: String, cameraPassword: String, nvrPassword: String) -> Unit
 ) {
@@ -39,9 +39,6 @@ fun DefaultCredentialsDialog(
     var showCamPass by remember { mutableStateOf(false) }
     var showNvrPass by remember { mutableStateOf(false) }
 
-    val userPresets = remember { listOf("admin", "root", "supervisor") }
-    val camPassPresets = remember { listOf("admin123", "Admin@123", "admin12345", "123456", "admin@2024", "Camera@123") }
-    val nvrPassPresets = remember { listOf("admin12345", "Admin@123", "admin123", "12345678", "Dahua@123", "Hik@12345") }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -124,19 +121,6 @@ fun DefaultCredentialsDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text("Gợi ý:", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            userPresets.forEach { u ->
-                                SuggestionChip(
-                                    onClick = { username = u },
-                                    label = { Text(u, fontSize = 10.5.sp) },
-                                    modifier = Modifier.height(26.dp)
-                                )
-                            }
-                        }
                     }
                 }
 
@@ -174,21 +158,6 @@ fun DefaultCredentialsDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Mật khẩu mắt cam thông dụng:", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                camPassPresets.forEach { p ->
-                                    SuggestionChip(
-                                        onClick = { cameraPassword = p },
-                                        label = { Text(p, fontSize = 10.sp) },
-                                        modifier = Modifier.height(26.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -226,21 +195,6 @@ fun DefaultCredentialsDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Mật khẩu đầu ghi thông dụng:", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                nvrPassPresets.forEach { p ->
-                                    SuggestionChip(
-                                        onClick = { nvrPassword = p },
-                                        label = { Text(p, fontSize = 10.sp) },
-                                        modifier = Modifier.height(26.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 

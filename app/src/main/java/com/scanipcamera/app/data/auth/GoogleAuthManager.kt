@@ -12,11 +12,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Tên KTV mặc định khi chưa nhập. */
+const val DEFAULT_TECH_NAME = "Kỹ thuật viên"
+
+/** Chỉ tự điền tên KTV từ tài khoản khi người dùng chưa nhập tên riêng. */
+fun shouldSuggestTechName(current: String): Boolean = current.isBlank() || current == DEFAULT_TECH_NAME
+
+/**
+ * Hồ sơ KTV/đơn vị, mật khẩu mặc định thiết bị và mốc sao lưu (lưu trong máy).
+ * Tên lớp giữ nguyên để không đổi khoá lưu trữ cũ; tài khoản thật là CameraTuSon (xem CamDdnsSession).
+ */
 data class GoogleUser(
-    val email: String = "",
-    val displayName: String = "Kỹ thuật viên",
-    val photoUrl: String = "",
-    val isLoggedIn: Boolean = false,
     val companyName: String = "ĐƠN VỊ THI CÔNG CAMERA",
     val technicianName: String = "Kỹ thuật viên",
     val technicianPhone: String = "",
@@ -35,12 +41,8 @@ class GoogleAuthManager(private val context: Context) {
     val currentUser: StateFlow<GoogleUser> = _currentUser.asStateFlow()
 
     private fun loadUser(): GoogleUser {
-        val email = prefs.getString("email", "") ?: ""
-        val name = prefs.getString("display_name", "") ?: ""
-        val photo = prefs.getString("photo_url", "") ?: ""
-        val loggedIn = prefs.getBoolean("is_logged_in", email.isNotBlank())
         val compName = prefs.getString("company_name", "ĐƠN VỊ THI CÔNG CAMERA") ?: "ĐƠN VỊ THI CÔNG CAMERA"
-        val techName = prefs.getString("tech_name", name.ifBlank { "Kỹ thuật viên" }) ?: "Kỹ thuật viên"
+        val techName = prefs.getString("tech_name", DEFAULT_TECH_NAME) ?: DEFAULT_TECH_NAME
         val techPhone = prefs.getString("tech_phone", "") ?: ""
         val defUser = prefs.getString("def_user", "admin") ?: "admin"
         val defCamPass = prefs.getString("def_cam_pass", "") ?: ""
@@ -49,10 +51,6 @@ class GoogleAuthManager(private val context: Context) {
         val autoSync = prefs.getBoolean("auto_sync", true)
 
         return GoogleUser(
-            email = email,
-            displayName = name.ifBlank { if (email.isNotBlank()) email.substringBefore("@") else "Chưa đăng nhập" },
-            photoUrl = photo,
-            isLoggedIn = loggedIn,
             companyName = compName,
             technicianName = techName,
             technicianPhone = techPhone,
@@ -61,23 +59,6 @@ class GoogleAuthManager(private val context: Context) {
             defaultNvrPassword = defNvrPass,
             lastSyncTimestamp = lastSync,
             autoSyncEnabled = autoSync
-        )
-    }
-
-    fun signIn(email: String, name: String) {
-        val trimmedEmail = email.trim()
-        val trimmedName = if (name.isBlank()) trimmedEmail.substringBefore("@") else name.trim()
-
-        prefs.edit()
-            .putString("email", trimmedEmail)
-            .putString("display_name", trimmedName)
-            .putBoolean("is_logged_in", true)
-            .apply()
-
-        _currentUser.value = _currentUser.value.copy(
-            email = trimmedEmail,
-            displayName = trimmedName,
-            isLoggedIn = true
         )
     }
 
@@ -110,20 +91,11 @@ class GoogleAuthManager(private val context: Context) {
         )
     }
 
-    fun signOut() {
-        prefs.edit()
-            .remove("email")
-            .remove("display_name")
-            .remove("photo_url")
-            .putBoolean("is_logged_in", false)
-            .apply()
-
-        _currentUser.value = _currentUser.value.copy(
-            email = "",
-            displayName = "Chưa đăng nhập",
-            photoUrl = "",
-            isLoggedIn = false
-        )
+    /** Sau khi đăng nhập CameraTuSon: điền tên KTV bằng họ tên tài khoản nếu chưa có tên riêng. */
+    fun suggestTechnicianName(fullName: String) {
+        val cur = _currentUser.value
+        if (fullName.isBlank() || !shouldSuggestTechName(cur.technicianName)) return
+        updateTechnicianProfile(fullName, cur.technicianPhone, cur.companyName)
     }
 
     fun setAutoSync(enabled: Boolean) {
@@ -157,7 +129,7 @@ class GoogleAuthManager(private val context: Context) {
             type = "application/json"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "Sao lưu dữ liệu công trình ScanIP Camera ($timeStamp)")
-            putExtra(Intent.EXTRA_TEXT, "File sao lưu dữ liệu các công trình và camera an ninh từ tài khoản ${_currentUser.value.email}.")
+            putExtra(Intent.EXTRA_TEXT, "File sao lưu dữ liệu các công trình và camera an ninh từ ứng dụng Scan IP Camera.")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }

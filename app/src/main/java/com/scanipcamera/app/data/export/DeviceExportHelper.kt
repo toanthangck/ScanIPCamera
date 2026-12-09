@@ -38,13 +38,29 @@ object DeviceExportHelper {
         return sb.toString()
     }
 
+    private fun csv(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+
     fun generateCsvReport(devices: List<CameraDevice>): String {
         val sb = StringBuilder()
         sb.append("STT,ThuongHieu,Model,IP,HttpPort,MAC,SerialNumber,SubnetMask,Gateway,TrangThai,GiaoThuc\n")
 
         devices.forEachIndexed { index, device ->
             val status = if (device.isActivated) "Da kich hoat" else "Chua kich hoat"
-            sb.append("${index + 1},\"${device.brand.displayName}\",\"${device.model}\",\"${device.ipv4Address}\",${device.httpPort},\"${device.macAddress}\",\"${device.serialNumber}\",\"${device.ipv4SubnetMask}\",\"${device.ipv4Gateway}\",\"$status\",\"${device.rawProtocol}\"\n")
+            sb.append(
+                listOf(
+                    (index + 1).toString(),
+                    csv(device.brand.displayName),
+                    csv(device.model),
+                    csv(device.ipv4Address),
+                    device.httpPort.toString(),
+                    csv(device.macAddress),
+                    csv(device.serialNumber),
+                    csv(device.ipv4SubnetMask),
+                    csv(device.ipv4Gateway),
+                    csv(status),
+                    csv(device.rawProtocol)
+                ).joinToString(",")
+            ).append("\n")
         }
 
         return sb.toString()

@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scanipcamera.app.data.model.CameraDevice
+import com.scanipcamera.app.data.model.DeviceBrand
 import com.scanipcamera.app.data.model.NetworkConfigPayload
 import com.scanipcamera.app.data.network.NetworkUtils
 
@@ -29,6 +30,7 @@ fun ConfigDialog(
     phoneSubnetMask: String = "255.255.255.0",
     phoneGateway: String = "",
     defaultPassword: String = "",
+    usedIps: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onSave: (NetworkConfigPayload) -> Unit
 ) {
@@ -48,7 +50,12 @@ fun ConfigDialog(
     }
     var gateway by remember { mutableStateOf(initialGw) }
 
-    val defaultSdkPort = if (device.sdkPort > 0) device.sdkPort.toString() else "37777"
+    val defaultSdkPort = when {
+        device.sdkPort > 0 -> device.sdkPort.toString()
+        device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ -> "8000"
+        device.brand == DeviceBrand.XIONGMAI -> "34567"
+        else -> "37777"
+    }
     var port by remember { mutableStateOf(defaultSdkPort) }
     var isDhcp by remember { mutableStateOf(device.isDhcpEnabled) }
     var password by remember { mutableStateOf(defaultPassword) }
@@ -96,7 +103,10 @@ fun ConfigDialog(
                             isDhcp = false
                             subnetMask = phoneSubnetMask.ifBlank { "255.255.255.0" }
                             gateway = phoneGateway
-                            ipAddress = NetworkUtils.suggestSameSubnetIp(phoneIp)
+                            ipAddress = NetworkUtils.suggestSameSubnetIp(
+                                phoneIp,
+                                usedIps + phoneIp + phoneGateway
+                            )
                         },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -257,14 +267,16 @@ fun ConfigDialog(
                             newIp = ipAddress.trim(),
                             newSubnetMask = subnetMask.trim(),
                             newGateway = finalGateway,
-                            newPort = port.trim().toIntOrNull() ?: device.sdkPort,
+                            newPort = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                                ?: defaultSdkPort.toInt(),
                             isDhcp = isDhcp,
                             currentPassword = password.trim()
                         )
                     )
                 },
                 shape = RoundedCornerShape(10.dp),
-                enabled = password.isNotBlank() && (isDhcp || ipAddress.isNotBlank())
+                enabled = password.isNotBlank() && (isDhcp || ipAddress.isNotBlank()) &&
+                    (isDhcp || port.trim().toIntOrNull()?.let { it in 1..65535 } == true)
             ) {
                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))

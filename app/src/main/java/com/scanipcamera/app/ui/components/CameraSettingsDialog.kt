@@ -38,6 +38,7 @@ import com.scanipcamera.app.data.config.CameraImageSettings
 import com.scanipcamera.app.data.config.CameraVideoSettings
 import com.scanipcamera.app.data.model.CameraDevice
 import com.scanipcamera.app.data.model.DeviceCategory
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -62,7 +63,9 @@ fun CameraSettingsDialog(
 
     // Master credentials taken directly from main screen
     val user = currentUsername.ifBlank { "admin" }
-    val password = currentPassword
+    var password by remember { mutableStateOf(currentPassword) }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var snapshotJob by remember { mutableStateOf<Job?>(null) }
     var selectedChannel by remember { mutableIntStateOf(1) }
 
     // Live Snapshot states
@@ -96,13 +99,17 @@ fun CameraSettingsDialog(
         }
         isLoadingSnapshot = true
         snapshotError = null
-        coroutineScope.launch {
+        // Hủy lượt tải trước để ảnh của kênh cũ không ghi đè kênh mới
+        snapshotJob?.cancel()
+        val requestedChannel = selectedChannel
+        snapshotJob = coroutineScope.launch {
             val res = configService.fetchCameraSnapshot(
                 device = device,
                 user = user.trim(),
                 pass = password.trim(),
-                channel = selectedChannel
+                channel = requestedChannel
             )
+            if (requestedChannel != selectedChannel) return@launch
             isLoadingSnapshot = false
             if (res.isSuccess) {
                 snapshotBitmap = res.getOrNull()
@@ -118,13 +125,14 @@ fun CameraSettingsDialog(
     LaunchedEffect(autoRefreshSnapshot, user, password, selectedChannel) {
         while (autoRefreshSnapshot && password.isNotBlank()) {
             delay(2500)
+            val requestedChannel = selectedChannel
             val res = configService.fetchCameraSnapshot(
                 device = device,
                 user = user.trim(),
                 pass = password.trim(),
-                channel = selectedChannel
+                channel = requestedChannel
             )
-            if (res.isSuccess) {
+            if (res.isSuccess && requestedChannel == selectedChannel) {
                 snapshotBitmap = res.getOrNull()
                 lastSnapshotTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             }
@@ -254,6 +262,24 @@ fun CameraSettingsDialog(
                     // ==========================================
                     // 1. LIVE CAMERA VIEWFINDER / SNAPSHOT BOX
                     // ==========================================
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Mật khẩu thiết bị ($user)", fontSize = 11.sp) },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp)
+                    )
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -799,7 +825,8 @@ fun CameraSettingsDialog(
                                                     dayNightMode = dayNightMode,
                                                     mirror = isMirror,
                                                     flip = isFlip
-                                                )
+                                                ),
+                                                channel = selectedChannel
                                             )
                                             isOperating = false
                                             if (res.isSuccess) {
@@ -812,7 +839,7 @@ fun CameraSettingsDialog(
                                             }
                                         }
                                     },
-                                    enabled = !isOperating,
+                                    enabled = !isOperating && password.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth().height(44.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                     shape = RoundedCornerShape(8.dp)
@@ -928,14 +955,15 @@ fun CameraSettingsDialog(
                                                     resolution = selectedResolution,
                                                     fps = selectedFps,
                                                     codec = selectedCodec
-                                                )
+                                                ),
+                                                channel = selectedChannel
                                             )
                                             isOperating = false
                                             operationResult = res.getOrNull() ?: res.exceptionOrNull()?.message
                                             Toast.makeText(context, operationResult, Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    enabled = !isOperating,
+                                    enabled = !isOperating && password.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth().height(42.dp),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {

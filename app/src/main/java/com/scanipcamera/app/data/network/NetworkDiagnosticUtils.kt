@@ -133,33 +133,43 @@ object NetworkDiagnosticUtils {
         sdkPort: Int = 37777,
         isDahua: Boolean = true
     ): SecurityAuditResult = withContext(Dispatchers.IO) {
+        if (!isDahua) {
+            // Chưa có cách kiểm tra cho hãng khác → không được báo "An toàn" khi thực tế chưa kiểm tra gì
+            return@withContext SecurityAuditResult(
+                isVulnerable = false,
+                message = "Chưa hỗ trợ kiểm tra mật khẩu mặc định cho hãng này (chỉ hỗ trợ Dahua/IMOU/KBVISION)."
+            )
+        }
+
+        // Tối đa 3 lần thử: camera Dahua khoá tài khoản sau 5 lần nhập sai
         val candidates = listOf(
             "admin" to "admin",
             "admin" to "admin123",
-            "admin" to "123456",
-            "admin" to "888888",
-            "admin" to "admin12345",
-            "admin" to ""
+            "admin" to "123456"
         )
 
         for ((user, pwd) in candidates) {
-            if (isDahua) {
-                val handle = DahuaNetSdkManager.login(ip, if (sdkPort > 0) sdkPort else 37777, user, pwd)
-                if (handle != 0L) {
-                    DahuaNetSdkManager.logout(handle)
-                    return@withContext SecurityAuditResult(
-                        isVulnerable = true,
-                        matchedUser = user,
-                        matchedPassword = pwd.ifEmpty { "(trống)" },
-                        message = "Phát hiện mật khẩu mặc định nguy hiểm: '$user' / '${pwd.ifEmpty { "(trống)" }}'!"
-                    )
-                }
+            val handle = DahuaNetSdkManager.login(ip, if (sdkPort > 0) sdkPort else 37777, user, pwd)
+            if (handle != 0L) {
+                DahuaNetSdkManager.logout(handle)
+                return@withContext SecurityAuditResult(
+                    isVulnerable = true,
+                    matchedUser = user,
+                    matchedPassword = pwd.ifEmpty { "(trống)" },
+                    message = "Phát hiện mật khẩu mặc định nguy hiểm: '$user' / '${pwd.ifEmpty { "(trống)" }}'!"
+                )
+            }
+            if (DahuaNetSdkManager.isLockedError(DahuaNetSdkManager.lastErrorCode())) {
+                return@withContext SecurityAuditResult(
+                    isVulnerable = false,
+                    message = "Tài khoản thiết bị đang bị khoá do nhập sai nhiều lần. Dừng kiểm tra, vui lòng thử lại sau."
+                )
             }
         }
 
         SecurityAuditResult(
             isVulnerable = false,
-            message = "An toàn: Không phát hiện sử dụng mật khẩu mặc định thông dụng."
+            message = "Không phát hiện mật khẩu mặc định thông dụng (đã thử ${candidates.size} mật khẩu phổ biến)."
         )
     }
 
