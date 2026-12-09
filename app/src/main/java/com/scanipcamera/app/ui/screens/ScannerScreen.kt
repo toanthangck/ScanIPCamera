@@ -311,6 +311,60 @@ fun ScannerScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
+                // ================= THANH TÌM KIẾM THIẾT BỊ (SEARCH BAR) =================
+                AnimatedVisibility(visible = showSearchBar || searchQuery.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                            .height(38.dp),
+                        shape = shapes.small,
+                        color = colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = colorScheme.primary)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Tìm theo IP, MAC, Model, Serial...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { viewModel.setSearchQuery(it) },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colorScheme.onSurface),
+                                    cursorBrush = SolidColor(colorScheme.primary),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.setSearchQuery("") }, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Xóa", modifier = Modifier.size(14.dp), tint = colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    showSearchBar = false
+                                    viewModel.setSearchQuery("")
+                                },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Ẩn tìm kiếm", modifier = Modifier.size(16.dp), tint = colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
                 // ================= BĂNG THÔNG TIN ĐĂNG NHẬP MẶC ĐỊNH =================
                 Row(
                     modifier = Modifier
@@ -720,60 +774,6 @@ fun ScannerScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = colorScheme.primary
                             )
-                        }
-                    }
-                }
-
-                // ================= THANH TÌM KIẾM THIẾT BỊ (SEARCH BAR) =================
-                AnimatedVisibility(visible = showSearchBar || searchQuery.isNotEmpty()) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                            .height(38.dp),
-                        shape = shapes.small,
-                        color = colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, colorScheme.outlineVariant)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = colorScheme.primary)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Tìm theo IP, MAC, Model, Serial...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                    )
-                                }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { viewModel.setSearchQuery(it) },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colorScheme.onSurface),
-                                    cursorBrush = SolidColor(colorScheme.primary),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.setSearchQuery("") }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Xóa", modifier = Modifier.size(14.dp), tint = colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    showSearchBar = false
-                                    viewModel.setSearchQuery("")
-                                },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Ẩn tìm kiếm", modifier = Modifier.size(16.dp), tint = colorScheme.onSurfaceVariant)
-                            }
                         }
                     }
                 }

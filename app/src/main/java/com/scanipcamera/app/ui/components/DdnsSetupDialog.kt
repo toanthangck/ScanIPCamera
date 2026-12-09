@@ -1,6 +1,24 @@
 package com.scanipcamera.app.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,8 +42,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,14 +107,22 @@ fun DdnsSetupDialog(
     var phone by remember(device.id) { mutableStateOf(suggestedPhone) }
     var rootId by remember(device.id) { mutableStateOf<Int?>(null) }
     var pendingPlan by remember { mutableStateOf<ProvisionPlan?>(null) }
+    var showPass by remember { mutableStateOf(false) }
 
-    val roots = inspect?.rootDomains.orEmpty()
-    LaunchedEffect(roots) { if (rootId == null) rootId = (roots.firstOrNull { it.isPrimary } ?: roots.firstOrNull())?.id }
+    val roots = remember(inspect) { DdnsNaming.orderRoots(inspect?.rootDomains.orEmpty()) }
+    LaunchedEffect(roots) { if (rootId == null || roots.none { it.id == rootId }) rootId = DdnsNaming.defaultRootId(roots) }
     val rootName = roots.firstOrNull { it.id == rootId }?.domain ?: ""
     val ready = inspect != null && inspect.dvrError == null && inspect.backendError == null
     val failed = steps.lastOrNull() as? ProvisionStep.Failed
     val showForm = ready && (steps.isEmpty() || (failed?.stage == Stage.CREATE)) && !running
     val activeOther = inspect?.currentDdns.orEmpty().filter { it.enabled && it.serverType != "Private DDNS" }
+    val prefixError = prefix.isNotEmpty() && !DdnsNaming.isValidPrefix(prefix)
+    val currentStep = when { steps.isNotEmpty() && failed?.stage != Stage.CREATE -> 3; ready -> 2; else -> 1 }
+    val doneSteps = buildSet {
+        if (ready) add(1)
+        if (steps.any { it is ProvisionStep.Created }) add(2)
+        if (steps.lastOrNull() is ProvisionStep.Done) add(3)
+    }
 
     fun submit(plan: ProvisionPlan) {
         val target = plan.reuse?.fullDomain ?: "${plan.prefix}.$rootName"
@@ -106,43 +130,56 @@ fun DdnsSetupDialog(
         if (others.isNotEmpty()) pendingPlan = plan else onStart(plan)
     }
 
-    Dialog(onDismissRequest = { if (!running) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.92f), shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp) {
+    Dialog(onDismissRequest = { if (!running) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).imePadding(), shape = RoundedCornerShape(20.dp), tonalElevation = 6.dp) {
             Column(Modifier.padding(16.dp)) {
-                Text("Cài DDNS cho đầu ghi", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("${device.model} · ${device.ipv4Address}", style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // ---------- Bước 1: đầu ghi
-                    SectionTitle("1. Đăng nhập đầu ghi")
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(user, { user = it }, Modifier.weight(1f), singleLine = true, label = { Text("Tài khoản") }, enabled = !running && !inspecting)
-                        OutlinedTextField(pass, { pass = it }, Modifier.weight(1f), singleLine = true, label = { Text("Mật khẩu") },
-                            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            enabled = !running && !inspecting)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cài DDNS cho đầu ghi", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("${device.model} · ${device.ipv4Address}", style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (inspecting) Busy("Đang kiểm tra đầu ghi và tài khoản DDNS…")
-                    inspect?.dvrError?.let { ErrorLine(it) }
-                    inspect?.backendError?.let { ErrorLine(it) }
-                    if (!inspecting && !running && steps.isEmpty()) OutlinedButton(onClick = { onReinspect(user, pass) }) { Text("Kiểm tra lại") }
-                    if (inspect != null && inspect.dvrError == null) {
-                        Text(
-                            if (activeOther.isEmpty()) "DDNS hiện tại: Tắt"
-                            else "DDNS hiện tại: " + activeOther.joinToString("; ") { "${it.domain} (${it.serverHost})" },
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                    IconButton(onClick = onDismiss, enabled = !running) { Icon(Icons.Default.Close, contentDescription = "Đóng") }
+                }
+                Spacer(Modifier.height(10.dp))
+                StepHeader(currentStep, doneSteps)
+                Spacer(Modifier.height(10.dp))
+
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // ---------- Bước 1: đầu ghi
+                    StepCard(1, "Đầu ghi", done = 1 in doneSteps) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(user, { user = it }, Modifier.weight(1f), singleLine = true, label = { Text("Tài khoản") }, enabled = !running && !inspecting)
+                            OutlinedTextField(pass, { pass = it }, Modifier.weight(1.2f), singleLine = true, label = { Text("Mật khẩu") },
+                                visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPass = !showPass }) {
+                                        Icon(if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showPass) "Ẩn mật khẩu" else "Hiện mật khẩu")
+                                    }
+                                },
+                                enabled = !running && !inspecting)
+                        }
+                        if (inspecting) Busy("Đang kiểm tra đầu ghi và tài khoản DDNS…")
+                        inspect?.dvrError?.let { ErrorLine(it) }
+                        inspect?.backendError?.let { ErrorLine(it) }
+                        if (inspect != null && inspect.dvrError == null) {
+                            InfoRow("DDNS đang dùng", if (activeOther.isEmpty()) "Tắt" else activeOther.joinToString("; ") { "${it.domain} · ${it.serverHost}" })
+                        }
+                        if (!inspecting && !running && steps.isEmpty()) {
+                            OutlinedButton(onClick = { onReinspect(user, pass) }, modifier = Modifier.align(Alignment.End)) { Text("Kiểm tra lại") }
+                        }
                     }
 
                     // ---------- Tên miền đã tạo trước đó cho đầu ghi này
                     val existing = inspect?.existing
                     if (ready && existing != null && steps.isEmpty()) {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                            Column(Modifier.padding(10.dp)) {
-                                Text("Đầu ghi này đã có tên miền ${existing.fullDomain}", fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.size(6.dp))
-                                Button(onClick = { submit(ProvisionPlan(existing.prefix, rootId ?: 0, null, null, reuse = existing)) }) {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("ĐẦU GHI NÀY ĐÃ CÓ TÊN MIỀN", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text(existing.fullDomain, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Button(onClick = { submit(ProvisionPlan(existing.prefix, rootId ?: 0, null, null, reuse = existing)) }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Dùng lại & ghi vào đầu ghi")
                                 }
                             }
@@ -150,34 +187,53 @@ fun DdnsSetupDialog(
                     }
 
                     // ---------- Bước 2: tên miền
-                    if (showForm) {
-                        SectionTitle("2. Tên miền mới")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(prefix, { prefix = it.lowercase().trim() }, Modifier.weight(1f), singleLine = true,
-                                label = { Text("Tên miền") }, isError = prefix.isNotEmpty() && !DdnsNaming.isValidPrefix(prefix))
-                            Spacer(Modifier.width(4.dp))
-                            RootPicker(rootName, roots.map { it.id to it.domain }) { rootId = it }
+                    if (showForm) StepCard(2, if (existing != null) "Hoặc tạo tên miền mới" else "Tên miền mới", done = false) {
+                        OutlinedTextField(
+                            prefix, { v -> prefix = v.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' } },
+                            Modifier.fillMaxWidth(), singleLine = true, label = { Text("Tên miền") }, isError = prefixError,
+                            // Dòng hỗ trợ luôn có (kể cả khi hợp lệ) để giao diện không nhảy khi gõ
+                            supportingText = { Text(if (prefixError) "3–40 ký tự a-z, 0-9, gạch ngang; không bắt đầu/kết thúc bằng gạch ngang" else "Chỉ dùng a-z, 0-9 và dấu gạch ngang") }
+                        )
+                        Text("Tên miền gốc", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (roots.isEmpty()) ErrorLine("Tài khoản chưa được cấp tên miền gốc nào")
+                        Column(Modifier.selectableGroup()) {
+                            roots.forEach { r ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .selectable(selected = r.id == rootId, onClick = { rootId = r.id }, role = Role.RadioButton)
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = r.id == rootId, onClick = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(r.domain, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                    if (r.isBrand) AssistChipLabel("Thương hiệu")
+                                }
+                            }
                         }
-                        if (prefix.isNotEmpty() && !DdnsNaming.isValidPrefix(prefix)) {
-                            Text("3–40 ký tự a-z, 0-9, dấu gạch ngang; không bắt đầu/kết thúc bằng gạch ngang", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        if (DdnsNaming.isValidPrefix(prefix) && rootName.isNotEmpty()) {
+                            Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                                Text("Xem trước: $prefix.$rootName", Modifier.padding(10.dp), fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(customer, { customer = it }, Modifier.weight(1f), singleLine = true, label = { Text("Khách hàng") })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(customer, { customer = it }, Modifier.weight(1f), singleLine = true, label = { Text("Khách hàng") },
+                                supportingText = { Text("Không bắt buộc") })
                             OutlinedTextField(phone, { phone = it }, Modifier.weight(1f), singleLine = true, label = { Text("SĐT") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                                supportingText = { Text("Không bắt buộc") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
                         }
-                        Text("Model: ${device.model} · IP WAN: ${inspect?.wanIp ?: "không xác định"}", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        InfoRow("Model", device.model)
+                        InfoRow("IP WAN", inspect?.wanIp ?: "không xác định")
                         Button(
                             onClick = { submit(ProvisionPlan(prefix, rootId ?: 0, customer, phone)) },
                             enabled = DdnsNaming.isValidPrefix(prefix) && rootId != null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Tạo & cài vào đầu ghi") }
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) { Text("Tạo & cài vào đầu ghi", fontWeight = FontWeight.Bold) }
                     }
 
                     // ---------- Bước 3: tiến độ
-                    if (steps.isNotEmpty()) {
-                        SectionTitle("3. Cài đặt & kiểm tra")
+                    if (steps.isNotEmpty()) StepCard(3, "Cài đặt & kiểm tra", done = 3 in doneSteps) {
                         ProgressLines(steps, running, device)
                         if (failed != null && failed.stage == Stage.WRITE && failed.created != null) {
                             ManualCredentials(failed.created, failed.message)
@@ -186,7 +242,7 @@ fun DdnsSetupDialog(
                     }
                 }
 
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, enabled = !running) { Text(if (steps.lastOrNull() is ProvisionStep.Done) "Xong" else "Đóng") }
                 }
@@ -209,8 +265,6 @@ fun DdnsSetupDialog(
     }
 }
 
-@Composable
-private fun SectionTitle(t: String) = Text(t, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
 @Composable
 private fun Busy(t: String) = Row(verticalAlignment = Alignment.CenterVertically) {
@@ -288,11 +342,55 @@ private fun ManualCredentials(sub: Subdomain, reason: String) {
     }
 }
 
+
 @Composable
-private fun RootPicker(current: String, options: List<Pair<Int, String>>, onPick: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    TextButton(onClick = { open = true }, enabled = options.size > 1) { Text(".$current") }
-    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-        options.forEach { (id, name) -> DropdownMenuItem(text = { Text(name) }, onClick = { open = false; onPick(id) }) }
+private fun StepHeader(current: Int, done: Set<Int>) {
+    val labels = listOf("Đầu ghi", "Tên miền", "Cài đặt")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        labels.forEachIndexed { i, label ->
+            val n = i + 1
+            val isDone = n in done
+            val active = n == current
+            val color = when { isDone -> OkGreen; active -> MaterialTheme.colorScheme.primary; else -> MaterialTheme.colorScheme.outline }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(if (isDone || active) color else Color.Transparent)
+                    .border(2.dp, color, CircleShape), contentAlignment = Alignment.Center) {
+                    if (isDone) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    else Text("$n", color = if (active) Color.White else color, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                }
+                Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+            }
+            if (n < labels.size) HorizontalDivider(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 0.dp).padding(bottom = 14.dp),
+                thickness = 2.dp, color = if (n in done) OkGreen else MaterialTheme.colorScheme.outlineVariant)
+        }
     }
+}
+
+@Composable
+private fun StepCard(n: Int, title: String, done: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("$n", Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).wrapContentSize(),
+                    color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(8.dp))
+                Text(title.uppercase(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                if (done) Icon(Icons.Default.CheckCircle, contentDescription = "Xong", tint = OkGreen, modifier = Modifier.size(18.dp))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) = Row {
+    Text("$label: ", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+}
+
+@Composable
+private fun AssistChipLabel(text: String) = Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+    Text(text, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSecondaryContainer)
 }
