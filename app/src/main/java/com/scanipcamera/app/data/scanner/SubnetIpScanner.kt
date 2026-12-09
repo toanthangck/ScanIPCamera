@@ -117,7 +117,8 @@ class SubnetIpScanner {
                             val isAlive = inArp || checkSentinelPorts(targetIp)
                             if (isAlive) {
                                 // Stage 2: Fast parallel check of all CCTV ports
-                                val (webPort, openPorts) = PortScannerUtils.detectWebAndOpenPorts(targetIp)
+                                // Dò thêm SSH (22): máy chủ có SSH mà không có RTSP thì không phải camera (isLikelyCctv)
+                                val (webPort, openPorts) = PortScannerUtils.detectWebAndOpenPorts(targetIp, extraPorts = listOf(22))
 
                                 if (openPorts.isNotEmpty()) {
                                     val mac = arpMap[targetIp] ?: getMacFromArp(targetIp)

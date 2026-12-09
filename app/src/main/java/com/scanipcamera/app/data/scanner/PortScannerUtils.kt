@@ -24,6 +24,7 @@ object PortScannerUtils {
 
     // Non-HTTP ports that must NEVER be treated as Web management ports
     val NON_WEB_PORTS = setOf(
+        22,              // SSH (chỉ dò để nhận ra máy chủ)
         554, 8554,       // RTSP Video Streaming
         8000, 8200,      // Hikvision SDK / CommandPort
         37777, 37778,    // Dahua NetSDK
