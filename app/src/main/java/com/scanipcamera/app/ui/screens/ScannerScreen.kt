@@ -111,6 +111,9 @@ fun ScannerScreen(
     var showHandoverDialog by remember { mutableStateOf(false) }
     var showSiteProjectsDialog by remember { mutableStateOf(false) }
     var showGoogleSyncDialog by remember { mutableStateOf(false) }
+    var portEdit by remember { mutableStateOf<Pair<com.scanipcamera.app.data.model.CameraDevice, com.scanipcamera.app.data.config.PortKind>?>(null) }
+    val portChangeBusy by viewModel.portChangeBusy.collectAsState()
+    val portChangeError by viewModel.portChangeError.collectAsState()
     var customSubnetInput by remember { mutableStateOf("") }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -879,6 +882,9 @@ fun ScannerScreen(
                                 onTimeSyncClick = { viewModel.openTimeSyncDialog(device) },
                                 onDdnsClick = if (device.brand == com.scanipcamera.app.data.model.DeviceBrand.DAHUA) {
                                     { viewModel.openDdnsSetup(device) }
+                                } else null,
+                                onEditPort = if (com.scanipcamera.app.data.config.portChangeSupported(device.brand)) {
+                                    { kind -> viewModel.clearPortChangeError(); portEdit = device to kind }
                                 } else null
                             )
                         }
@@ -888,6 +894,14 @@ fun ScannerScreen(
         }
 
         // ================= DIALOGS =================
+        portEdit?.let { (dev, kind) ->
+            ChangePortDialog(
+                device = dev, kind = kind, others = remember(dev.id) { viewModel.otherDevicePorts(dev) },
+                busy = portChangeBusy, error = portChangeError,
+                onConfirm = { port -> viewModel.changeDevicePort(dev, kind, port) { portEdit = null } },
+                onDismiss = { if (!portChangeBusy) portEdit = null }
+            )
+        }
         // Config Dialog
         editingDevice?.let { device ->
             ConfigDialog(
