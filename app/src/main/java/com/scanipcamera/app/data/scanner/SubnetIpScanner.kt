@@ -24,8 +24,9 @@ class SubnetIpScanner {
 
     companion object {
         private const val TAG = "SubnetIpScanner"
-        private const val SENTINEL_TIMEOUT_MS = 80
-        private const val MAX_CONCURRENCY = 64
+        // 80 ms làm sót thiết bị Wi-Fi trả lời chậm; 250 ms vẫn nhanh vì cả dải chạy song song
+        private const val SENTINEL_TIMEOUT_MS = 250
+        private const val MAX_CONCURRENCY = 128
 
         // Common vendor MAC OUI prefixes (upper 3 bytes)
         private val DAHUA_OUIS = setOf(
@@ -85,7 +86,7 @@ class SubnetIpScanner {
         localIp: String,
         onProgress: (scanned: Int, total: Int) -> Unit,
         onDeviceFound: (CameraDevice) -> Unit
-    ) = withContext(Dispatchers.IO) {
+    ) = withContext(PortScannerUtils.SOCKET_IO) {
         val parts = localIp.trim().split(".")
         if (parts.size != 4) return@withContext
 
@@ -207,8 +208,8 @@ class SubnetIpScanner {
     /**
      * Fast sentinel check: probes 80, 554, 37777, 8000 in parallel with a short timeout.
      */
-    private suspend fun checkSentinelPorts(ip: String): Boolean = withContext(Dispatchers.IO) {
-        val sentinelPorts = intArrayOf(80, 554, 37777, 8000)
+    private suspend fun checkSentinelPorts(ip: String): Boolean = withContext(PortScannerUtils.SOCKET_IO) {
+        val sentinelPorts = intArrayOf(80, 554, 37777, 8000, 34567)
         var alive = false
         coroutineScope {
             sentinelPorts.map { port ->

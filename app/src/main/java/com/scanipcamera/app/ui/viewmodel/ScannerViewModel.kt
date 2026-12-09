@@ -301,13 +301,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Quét thủ công (nút Quét): xoá danh sách và quét đầy đủ. */
+    /** Quét thủ công (nút Quét): quét đầy đủ, giữ danh sách và gỡ thiết bị không còn thấy. */
     fun startScanning() {
         viewModelScope.launch {
             fetchWanInfo()
             runScanLocked {
                 if (_scanMode.value == ScanMode.UDP_DISCOVERY) {
-                    scannerManager.startScan()
+                    // Không xoá trắng danh sách: thiết bị cũ giữ nguyên, quét xong gỡ cái không còn thấy
+                    scannerManager.startScan(clearExisting = false)
                 } else {
                     scannerManager.startSubnetScan()
                 }

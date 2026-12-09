@@ -23,6 +23,9 @@ enum class ScanMode {
 
 class DeviceScannerManager(private val context: Context) {
 
+    /** Dò sâu / kiểm tra cổng chạy ở nền, không giữ lượt quét: thanh "Đang quét" tắt khi các nguồn dò xong, thẻ tự cập nhật sau. */
+    private val probeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
     val networkUtils = NetworkUtils(context)
     private val hikvisionScanner = HikvisionSADPScanner()
     private val onvifScanner = OnvifWsDiscoveryScanner()
@@ -256,7 +259,7 @@ class DeviceScannerManager(private val context: Context) {
         // Asynchronously probe devices that are missing MAC or Serial Number
         // Mỗi IP chỉ chạy một lượt dò sâu tại một thời điểm (nhiều nguồn quét báo cùng thiết bị)
         if (needsDeepProbe && targetIp.isNotBlank() && scope != null && deepProbeInFlight.add(targetIp)) {
-            scope.launch {
+            probeScope.launch {
                 try {
                     val probed = DeviceDeepProbe.probeDevice(targetIp)
                     if (probed != null && (probed.macAddress.isNotBlank() || probed.serialNumber.isNotBlank())) {
@@ -275,7 +278,7 @@ class DeviceScannerManager(private val context: Context) {
         if (needsPortCheck && device.ipv4Address.isNotBlank() && scope != null && portCheckInFlight.add(device.ipv4Address)) {
             val checkIp = device.ipv4Address
             val checkMac = device.macAddress
-            scope.launch {
+            probeScope.launch {
                 val (detectedWeb, open) = try {
                     PortScannerUtils.detectWebAndOpenPorts(
                         ip = checkIp,
@@ -360,7 +363,7 @@ class DeviceScannerManager(private val context: Context) {
      * @param includeSubnetScan có dò cổng toàn dải 1..254 hay không (nặng hơn, quét nền chỉ chạy thỉnh thoảng).
      */
     suspend fun startScan(
-        timeoutMs: Int = 2500,
+        timeoutMs: Int = 1500,
         clearExisting: Boolean = true,
         quiet: Boolean = false,
         includeSubnetScan: Boolean = true
@@ -387,6 +390,8 @@ class DeviceScannerManager(private val context: Context) {
             _devices.value = emptyList()
         }
 
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        fun mark(what: String) = Log.d(TAG, "scan-timing $what +${android.os.SystemClock.elapsedRealtime() - t0}ms devices=${discoveredMap.size}")
         try {
             networkUtils.acquireMulticastLock()
             val broadcastAddresses = networkUtils.getBroadcastAddresses()
@@ -408,6 +413,7 @@ class DeviceScannerManager(private val context: Context) {
                     dahuaScanner.scan(timeoutMs, broadcastAddresses) { device ->
                         addOrUpdateDevice(device, scope)
                     }
+                    mark("dhip-done")
                 }
 
                 // 2. Hikvision SADP
@@ -438,6 +444,7 @@ class DeviceScannerManager(private val context: Context) {
                                     addOrUpdateDevice(device, scope)
                                 }
                             )
+                            mark("subnet-done")
                         }
                     }
                 } else {
@@ -446,8 +453,11 @@ class DeviceScannerManager(private val context: Context) {
                 }
             }
 
+            mark("all-done")
+            Log.d(TAG, "scan-timing found=" + synchronized(discoveredMap) { discoveredMap.values.map { it.ipv4Address + "/" + it.rawProtocol }.sorted().joinToString(",") })
             // Gỡ thiết bị đã mất: chỉ xét ở lượt quét nền ĐẦY ĐỦ (có dò cổng), vì lượt nhẹ không thấy thiết bị chỉ trả lời ping/port
-            if (quiet && !shouldClear && includeSubnetScan) removeMissingDevices()
+            // Quét nền: gỡ sau 2 lượt không thấy; quét thủ công đầy đủ: gỡ ngay
+            if (!shouldClear && includeSubnetScan) removeMissingDevices(if (quiet) MISSES_BEFORE_REMOVE else 1)
         } catch (e: Exception) {
             Log.e(TAG, "Scan orchestration error", e)
         } finally {
@@ -461,7 +471,7 @@ class DeviceScannerManager(private val context: Context) {
         }
     }
 
-    private fun removeMissingDevices() {
+    private fun removeMissingDevices(threshold: Int = MISSES_BEFORE_REMOVE) {
         synchronized(discoveredMap) {
             val toRemove = mutableListOf<String>()
             for ((key, dev) in discoveredMap) {
@@ -472,7 +482,7 @@ class DeviceScannerManager(private val context: Context) {
                 } else {
                     val misses = (missCount[key] ?: 0) + 1
                     missCount[key] = misses
-                    if (misses >= MISSES_BEFORE_REMOVE) toRemove.add(key)
+                    if (misses >= threshold) toRemove.add(key)
                 }
             }
             if (toRemove.isNotEmpty()) {
