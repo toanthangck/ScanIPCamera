@@ -122,8 +122,6 @@ class SubnetIpScanner {
                                     val mac = arpMap[targetIp] ?: getMacFromArp(targetIp)
                                     val (detectedBrand, modelName, serial) = detectBrandAndModel(targetIp, openPorts, mac)
 
-                                    val hasServerIndicators = openPorts.contains(22) && !openPorts.contains(554) && !openPorts.contains(37777) && !openPorts.contains(8000)
-                                    val isExplicitWebServer = modelName.contains("Server", ignoreCase = true) || modelName.contains("Máy chủ", ignoreCase = true)
 
                                     // Fallback brand recognition directly from open proprietary ports
                                     val brand = when {
@@ -134,14 +132,7 @@ class SubnetIpScanner {
                                         else -> DeviceBrand.UNKNOWN
                                     }
 
-                                    val isGenuineCctv = !hasServerIndicators && !isExplicitWebServer && (
-                                        openPorts.contains(554) ||
-                                        openPorts.contains(37777) ||
-                                        openPorts.contains(34567) ||
-                                        openPorts.contains(8899) ||
-                                        openPorts.contains(8000) ||
-                                        (brand != DeviceBrand.UNKNOWN && (openPorts.contains(80) || openPorts.contains(443) || openPorts.contains(8080)))
-                                    )
+                                    val isGenuineCctv = isLikelyCctv(openPorts, brand, modelName)
 
                                     if (isGenuineCctv) {
                                         val finalModelName = if (modelName.isBlank() || modelName == "Thiết bị mạng") {
