@@ -38,3 +38,8 @@ Theo phác thảo A đã duyệt: hai cột, nhãn S/N/MAC thẳng hàng, chữ 
 ## 4. Kiểm thử
 - Unit: `isLikelyCctv` (máy chủ 22/80/8000 → false; Hikvision 80/554/8000 → true; Dahua 37777 → true); đổi cổng Dahua (chuỗi truy vấn), Hikvision (sửa XML giữ nguyên phần khác), kiểm tra hợp lệ.
 - Máy thật: đo `scan-timing` trước/sau (5 lượt); 192.168.1.50 không còn hiện; thẻ mới; mở hộp đổi cổng (không ghi trên đầu ghi đang dùng trừ khi chủ app cho phép).
+
+## 5. Kết quả đo trên máy thật (2026-12-10)
+- Trước: xong hẳn 2,8–5,6 s; thỉnh thoảng hiện thêm 192.168.1.50 (máy chủ) nhận nhầm là Hikvision.
+- Sau: xong hẳn ~1,8 s (subnet ~1,8 s, multicast ~1,5–1,8 s); 5/5 camera/đầu ghi thật; 192.168.1.50 không còn hiện (sau khi dò thêm cổng 22).
+- Đổi cổng thật trên camera 192.168.1.181 (Dahua DH-P20A1) qua giao diện app: RTSP 554 → 555 (≈5 s, camera xác nhận `RTSP.Port=555`, cổng 555 mở), rồi 555 → 554 (≈5 s, đã trả về như cũ).
