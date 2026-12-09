@@ -177,7 +177,7 @@ Giả định phát hành bằng **file APK** (không qua Google Play). Tạo m�
 
 ### A.5 Chạy thật từ đầu đến cuối (Task 9, 2026-12-09)
 - Máy: Redmi M2103K19G (Android 13), đầu ghi DHI-XVR4108C-S2 192.168.1.252, NetSDK V3.061.0000002 (17/11/2026).
-- Google Cloud project "Linux VM": đã tạo OAuth client Android `ScanIP Android (debug)` và `ScanIP Android (release)` cho `com.scanipcamera.app`. Màn hình đồng ý OAuth đang ở chế độ **Testing**; đăng nhập bằng toanthangts@gmail.com vẫn chạy.
+- Google Cloud project "Linux VM": đã tạo OAuth client Android `ScanIP Android (debug)` và `ScanIP Android (release)` cho `com.scanipcamera.app`. Màn hình đồng ý OAuth đang ở chế độ **Testing**; đăng nhập Google vẫn chạy. Tên miền thử `xvr4108test` được tạo dưới tài khoản vantrungpclaptop@gmail.com (gói free), không phải toanthangts.
 - Kết quả: tạo `xvr4108test.cameratrungthuc.com` → ghi mục Dyndns (Address `ddnsvn.cameratuson.com`) → đầu ghi báo IP 14.171.31.105 trong < 1 phút → cổng 37777/8089/554 mở. Mở lại hộp thoại: nhận ra tên miền cũ, có nút dùng lại. Sau thử nghiệm đã ghi trả cấu hình DDNS cũ (`toanthangts`), so khớp từng dòng với bản sao lưu.
 - Lỗi tìm thấy khi chạy thật và đã sửa:
   1. R8 bỏ tham số kiểu của `TypeToken` → Gson báo "TypeToken must be created with a type argument" (cả debug và release). Thêm luật keep TypeToken trong `proguard-rules.pro`.
