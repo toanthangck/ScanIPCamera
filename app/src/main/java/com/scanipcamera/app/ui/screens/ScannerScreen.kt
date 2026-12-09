@@ -64,6 +64,8 @@ fun ScannerScreen(
     val wanPortDevice by viewModel.wanPortDevice.collectAsState()
     val rebootingDevice by viewModel.rebootingDevice.collectAsState()
     val ddnsAccount by viewModel.ddnsAccount.collectAsState()
+    val ddnsAccountInfo by viewModel.ddnsAccountInfo.collectAsState()
+    LaunchedEffect(ddnsAccount?.token) { if (ddnsAccount != null) viewModel.refreshDdnsAccount() }
     val showDdnsLogin by viewModel.showDdnsLogin.collectAsState()
     val ddnsLoginBusy by viewModel.ddnsLoginBusy.collectAsState()
     val ddnsLoginError by viewModel.ddnsLoginError.collectAsState()
@@ -182,22 +184,12 @@ fun ScannerScreen(
                             )
                         }
 
-                        // 5. Google Account & Cloud Sync profile button (NiA User Avatar)
+                        // 5. Tài khoản CameraTuSon (vòng sáng màu gói)
                         IconButton(onClick = { showGoogleSyncDialog = true }) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colorScheme.primaryContainer,
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = googleUser.displayName.take(1).uppercase(),
-                                        color = colorScheme.onPrimaryContainer,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                            TierAvatar(
+                                initial = ddnsAccount?.displayName,
+                                style = ddnsAccountInfo?.let { com.scanipcamera.app.data.ddns.tierStyle(it) }
+                            )
                         }
 
                         // 6. Refresh button
@@ -915,7 +907,7 @@ fun ScannerScreen(
             ActivationDialog(
                 device = device,
                 defaultPassword = defaultPassword,
-                defaultEmail = googleUser.email,
+                defaultEmail = ddnsAccount?.email.orEmpty(),
                 suggestedNewIp = viewModel.getSuggestedFreeStartIp(),
                 phoneSubnetMask = wifiInfo.subnetMask,
                 phoneGateway = wifiInfo.gateway,
@@ -932,7 +924,7 @@ fun ScannerScreen(
             BatchActivationDialog(
                 unactivatedDevices = unactivatedList,
                 defaultPassword = defaultPassword,
-                defaultEmail = googleUser.email,
+                defaultEmail = ddnsAccount?.email.orEmpty(),
                 suggestedStartIp = viewModel.getSuggestedFreeStartIp(),
                 phoneGateway = wifiInfo.gateway,
                 phoneSubnetMask = wifiInfo.subnetMask,
@@ -952,7 +944,7 @@ fun ScannerScreen(
                 suggestedStartIp = viewModel.getSuggestedFreeStartIp(),
                 phoneGateway = wifiInfo.gateway,
                 phoneSubnetMask = wifiInfo.subnetMask,
-                defaultEmail = googleUser.email,
+                defaultEmail = ddnsAccount?.email.orEmpty(),
                 onDismiss = { viewModel.closeWifiCameraInitDialog() },
                 onActivateWired = { targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime, onResult ->
                     viewModel.activateDeviceWithConfig(targetDev, pwd, mail, changeIp, newIp, dhcp, syncTime, onResult)
@@ -1113,30 +1105,21 @@ fun ScannerScreen(
             )
         }
 
-        // Google Sync Dialog
+        // Hộp Tài khoản
         if (showGoogleSyncDialog) {
-            GoogleSyncDialog(
-                user = googleUser,
+            LaunchedEffect(Unit) { viewModel.refreshDdnsAccount() }
+            AccountDialog(
+                account = ddnsAccount,
+                info = ddnsAccountInfo,
+                profile = googleUser,
                 projectCount = siteProjects.size,
-                onDismiss = { showGoogleSyncDialog = false },
-                onSignIn = { email, name -> viewModel.signInGoogle(email, name) },
-                onSignOut = { viewModel.signOutGoogle() },
-                onSyncToGoogle = {
-                    viewModel.syncAllToGoogleCloud("Sao lưu dự án lên Google Drive")
-                },
-                onRestoreFromJson = { json -> viewModel.restoreBackupFromJson(json) },
-                onExportBackup = {
-                    viewModel.syncAllToGoogleCloud("Chia sẻ file sao lưu")
-                },
-                onUpdateTechnicianProfile = { name, phone, company ->
-                    viewModel.updateTechnicianProfile(name, phone, company)
-                },
-                onUpdateDefaultCredentials = { u, camP, nvrP ->
-                    viewModel.updateDefaultCredentials(u, camP, nvrP)
-                },
-                ddnsAccount = ddnsAccount,
-                onDdnsLogin = { viewModel.openDdnsLogin() },
-                onDdnsLogout = { viewModel.logoutDdns() }
+                onLogin = { viewModel.openDdnsLogin() },
+                onLogout = { viewModel.logoutDdns() },
+                onSaveProfile = { name, phone, company -> viewModel.updateTechnicianProfile(name, phone, company) },
+                onSaveCredentials = { u, camP, nvrP -> viewModel.updateDefaultCredentials(u, camP, nvrP) },
+                onExportBackup = { viewModel.syncAllToGoogleCloud("Lưu file sao lưu") },
+                onRestoreFile = { uri -> viewModel.restoreBackupFromUri(uri) },
+                onDismiss = { showGoogleSyncDialog = false }
             )
         }
 

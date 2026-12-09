@@ -36,32 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.scanipcamera.app.data.ddns.StoredSession
 
-/** Khối "Tài khoản CameraTuSon" trong hộp thoại tài khoản. */
-@Composable
-fun CamDdnsAccountCard(account: StoredSession?, onLogin: () -> Unit, onLogout: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
-    ) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Tài khoản CameraTuSon (DDNS)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    if (account == null) "Chưa đăng nhập · chỉ cần khi cài DDNS cho đầu ghi"
-                    else listOfNotNull(account.displayName, account.email).distinct().joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (account == null) Button(onClick = onLogin) { Text("Đăng nhập") }
-            else TextButton(onClick = onLogout) { Text("Đăng xuất", color = MaterialTheme.colorScheme.error) }
-        }
-    }
-}
 
 /** Đăng nhập tài khoản cameratuson.com: Google, hoặc tên đăng nhập + mật khẩu (kèm mã 2FA nếu có). */
 @Composable

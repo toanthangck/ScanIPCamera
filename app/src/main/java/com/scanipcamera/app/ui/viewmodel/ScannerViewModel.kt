@@ -431,6 +431,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         )
     }
     val ddnsAccount: StateFlow<com.scanipcamera.app.data.ddns.StoredSession?> get() = ddnsSession.account
+    val ddnsAccountInfo: StateFlow<com.scanipcamera.app.data.ddns.AccountInfo?> get() = ddnsSession.accountInfo
+
+    /** Làm mới gói tài khoản (lỗi mạng: giữ bản đã lưu; phiên hết hạn: phiên bị xoá, không báo lỗi). */
+    fun refreshDdnsAccount() {
+        viewModelScope.launch { runCatching { ddnsSession.refreshAccount() } }
+    }
 
     private val _showDdnsLogin = MutableStateFlow(false)
     val showDdnsLogin: StateFlow<Boolean> = _showDdnsLogin.asStateFlow()
@@ -582,6 +588,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                         _showDdnsLogin.value = false
                         _ddnsTwoFaTicket.value = null
                         _userMessage.value = "Đã đăng nhập CameraTuSon: ${ddnsSession.account.value?.displayName ?: r.user.username}"
+                        googleAuthManager.suggestTechnicianName(r.user.fullName.orEmpty())
+                        refreshDdnsAccount()
                         ddnsPendingDevice?.let { ddnsPendingDevice = null; openDdnsSetup(it) }
                     }
                 }
@@ -991,16 +999,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Google Auth & Cloud Sync
-    fun signInGoogle(email: String, name: String) {
-        googleAuthManager.signIn(email, name)
-        _userMessage.value = "Đã liên kết tài khoản Google: $email"
-    }
-
-    fun signOutGoogle() {
-        googleAuthManager.signOut()
-        _userMessage.value = "Đã đăng xuất tài khoản Google"
-    }
+    // Sao lưu / khôi phục dữ liệu công trình (file JSON)
 
     /** Tạo file sao lưu ở luồng nền rồi phát Intent chia sẻ qua [shareIntent] (không chặn luồng UI). */
     fun syncAllToGoogleCloud(chooserTitle: String = "Sao lưu dự án lên Google Drive") {
@@ -1018,6 +1017,18 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             }.onFailure { err ->
                 _userMessage.value = "Sao lưu thất bại: ${err.message}"
             }
+        }
+    }
+
+    /** Đọc file sao lưu người dùng chọn rồi khôi phục (đọc ở luồng nền). */
+    fun restoreBackupFromUri(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val text = runCatching {
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                }
+            }.getOrNull()
+            if (text.isNullOrBlank()) _userMessage.value = "Không đọc được file sao lưu" else restoreBackupFromJson(text)
         }
     }
 
