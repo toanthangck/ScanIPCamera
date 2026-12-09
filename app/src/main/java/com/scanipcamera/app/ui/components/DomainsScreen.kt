@@ -222,7 +222,7 @@ private fun CreateDomainDialog(vm: DomainsViewModel, onDismiss: () -> Unit) {
 
 @Composable
 private fun DomainDetailView(vm: DomainsViewModel, s: Subdomain, busy: Boolean, onAssign: () -> Unit, onBack: () -> Unit) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp, end = 12.dp)) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại") }
@@ -233,7 +233,7 @@ private fun DomainDetailView(vm: DomainsViewModel, s: Subdomain, busy: Boolean, 
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         }
         TabRow(selectedTabIndex = tab) {
-            listOf("Tổng quan", "Khách & hạn", "Thông báo", "Nhật ký").forEachIndexed { i, t ->
+            listOf("Tổng quan", "Khách", "Thông báo", "Nhật ký").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, maxLines = 1) })
             }
         }
@@ -269,7 +269,8 @@ private fun KV(k: String, v: String?) = Row {
 private fun OverviewTab(vm: DomainsViewModel, s: Subdomain, busy: Boolean, onAssign: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     Section("Trạng thái") {
-        KV("Trạng thái", "${healthLabel(s)}${s.healthMessage?.let { " · $it" } ?: ""}")
+        // Thông điệp máy chủ đã bắt đầu bằng nhãn (vd "Online · liên tục…") thì không lặp lại nhãn
+        KV("Trạng thái", s.healthMessage?.takeIf { it.isNotBlank() }?.let { m -> if (m.startsWith(healthLabel(s), true)) m else "${healthLabel(s)} · $m" } ?: healthLabel(s))
         KV("IP hiện tại", s.currentIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: "Chưa nhận IP")
         KV("IP trước", s.previousIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" })
         KV("Cập nhật lần cuối", formatServerTime(s.lastUpdatedAt))

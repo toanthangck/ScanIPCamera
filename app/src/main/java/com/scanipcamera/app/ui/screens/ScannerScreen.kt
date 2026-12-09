@@ -111,7 +111,8 @@ fun ScannerScreen(
     var showHandoverDialog by remember { mutableStateOf(false) }
     var showSiteProjectsDialog by remember { mutableStateOf(false) }
     var showGoogleSyncDialog by remember { mutableStateOf(false) }
-    var showDomains by remember { mutableStateOf(false) }
+    // Giữ khi xoay máy (dựng lại Activity), nếu không màn hình tên miền tự đóng
+    var showDomains by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var assignDomain by remember { mutableStateOf<com.scanipcamera.app.data.ddns.Subdomain?>(null) }
     val ddnsPreselect by viewModel.ddnsPreselect.collectAsState()
     var portEdit by remember { mutableStateOf<Pair<com.scanipcamera.app.data.model.CameraDevice, com.scanipcamera.app.data.config.PortKind>?>(null) }
