@@ -146,3 +146,14 @@ Bấm 🔍 thì ô tìm kiếm mở ngay dưới thanh tiêu đề, **phía trê
 - Gói (`tiers.py`): 5 mã cố định `free, bronze, silver, gold, premium`. Tên, giá, màu, hạn mức do admin sửa (`system_settings.tiers_json`). Trạng thái tính bởi `account_status`: `active`, `expiring` (còn ≤ 7 ngày), `expired` (quá hạn ≤ 30 ngày), `parked`. `role=admin` luôn `active`.
 - `GET /api/user/account` trả gói hiện tại (`tier, tier_name, badge_color, status, expires_at, days_left, used, limits, features…`). `GET /api/public/packages` trả danh sách gói công khai.
 - Hiệu ứng web: `static/tier-badge.css` (keyframes `tb-float 4s`, `tb-foil 3s`, `tb-flip 6s`, `tb-aura 2.6s`, `tb-aurora 6s`, `tb-ember 2.2s`, `tb-twinkle 1.9s`, `tb-spin 3s/9s`), mẫu `templates/_tier_badge.html`.
+
+## 10. Bổ sung (chủ app duyệt 2026-12-09): đọc và hiện đủ thông số DDNS của đầu ghi
+**Vì sao:** thợ lắp xong muốn đảm bảo cho khách. Khách thường đã có tên miền No-IP của họ (mục NO-IP trên đầu ghi); thợ cài thêm tên miền hệ thống CameraTuSon vào mục Dyndns. Hai nhà cung cấp độc lập nên là dự phòng thật. **Ứng dụng chỉ cài Dyndns; mục NO-IP và các mục khác của khách chỉ đọc, không bao giờ ghi.**
+
+1. **Bước ① hiện bảng 4 mục** (Dahua/Private, Dyndns, NO-IP, CN99) đọc từ đầu ghi: Bật/Tắt, máy chủ:cổng, tên miền, tài khoản (không hiện mật khẩu), nhãn nhà cung cấp và tình trạng chạy thật. Có nút Làm mới.
+2. **Nhà cung cấp** theo địa chỉ máy chủ: CameraTuSon (`cameratuson.com`, `cameratrungthuc.com` và tên miền con của chúng như `ddnsvn.cameratuson.com`, cùng các tên miền gốc tài khoản được dùng); No-IP (`noip.com`, `no-ip.com`, `ddns.net`, `no-ip.org`, `hopto.org`, `zapto.org`, `sytes.net`, `servebeer.com`…); Dahua (`dahuaddns.com`, mục Private DDNS); còn lại là Khác.
+3. **Tình trạng chạy thật** (chỉ cho mục đang bật và có tên miền):
+   - CameraTuSon: `GET /api/public/lookup?domain=<fqdn>` → "Online · cập nhật N phút trước" hoặc "Offline · N phút/giờ/ngày". Nếu tên miền trong mục chỉ là prefix (không có dấu chấm) thì thử lần lượt `<prefix>.<gốc>` với các tên miền gốc, lấy kết quả đầu tiên tìm thấy.
+   - Nhà cung cấp khác: tra bản ghi A qua DNS công cộng (DoH `https://dns.google/resolve?name=<host>&type=A`) và so với IP WAN: "Trỏ đúng IP hiện tại" / "Đang trỏ IP khác x.x.x.x" / "Không kiểm tra được" (lỗi mạng hoặc chưa biết IP WAN).
+4. **Hỏi ghi đè** chỉ khi mục **Dyndns** đang bật với tên miền khác tên sẽ cài. Mục NO-IP hay mục khác đang bật thì không hỏi.
+5. **Kết quả cuối** thêm dòng tóm tắt các đường DDNS khác đang chạy (vd "NO-IP (khách): nhakhach.ddns.net · Trỏ đúng IP hiện tại").

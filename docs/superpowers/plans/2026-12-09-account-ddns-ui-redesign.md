@@ -162,3 +162,35 @@
 - [ ] **Step 5:** Ô tìm kiếm mở phía trên hàng admin/mật khẩu.
 - [ ] **Step 6:** Xuất file sao lưu (bảng Chia sẻ mở được); khôi phục một file .txt sai → báo lỗi, dữ liệu còn nguyên.
 - [ ] **Step 7:** Báo cáo chủ app bằng tiếng Việt, kèm ảnh/video.
+
+---
+
+### Task 7: Nhận biết nhà cung cấp và tình trạng DDNS (spec §10)
+
+**Files:**
+- Create: `app/src/main/java/com/scanipcamera/app/data/ddns/DdnsHealth.kt`
+- Modify: `CamDdnsApi.kt` (`publicLookup`, `resolveA`), `DdnsProvisioner.kt` (`DdnsBackend` thêm 2 hàm; `InspectResult.health`; `inspect` tính tình trạng), `SessionDdnsBackend`
+- Test: Create `DdnsHealthTest.kt`; thêm vào `CamDdnsApiTest.kt`, `DdnsProvisionerTest.kt`
+
+**Interfaces:**
+- Produces:
+  - `enum class DdnsProvider { CAMERATUSON, NOIP, DAHUA, OTHER }`; `fun ddnsProvider(s: DahuaDdnsSettings, ownRoots: Collection<String>): DdnsProvider`.
+  - `sealed interface DdnsHealth { data class Online(val minutes: Int?); data class Offline(val minutes: Int?); object PointsToWan; data class PointsElsewhere(val ip: String); object Unknown }`; `fun healthText(h: DdnsHealth): String`.
+  - `fun dyndnsConflict(current: List<DahuaDdnsSettings>, targetFqdn: String, prefix: String): DahuaDdnsSettings?` (mục Dyndns đang bật với tên miền khác, null nếu không).
+  - `data class LookupResult(val domain: String, val status: String, val minutesSinceUpdate: Int?)`; `suspend fun CamDdnsApi.publicLookup(fqdn: String): LookupResult?` (404 → null); `suspend fun CamDdnsApi.resolveA(host: String): List<String>`.
+  - `InspectResult.health: Map<String /*serverType*/, DdnsHealth>`.
+- [ ] Step 1 test đỏ:
+  - `provider_by_host`: ddnsvn.cameratuson.com → CAMERATUSON; abc.ddns.net (domain) với host dynupdate.no-ip.com → NOIP; www.dahuaddns.com → DAHUA; members.dyndns.org → OTHER; serverType "Private DDNS" → DAHUA.
+  - `conflict_only_dyndns`: NO-IP bật khác tên → null; Dyndns bật `toanthangts` vs target `a.cameratuson.com` → mục đó; Dyndns bật đúng target → null; Dyndns tắt → null.
+  - `health_texts`: Online(2) → "Online · cập nhật 2 phút trước"; Offline(1487) → "Offline · 1 ngày chưa cập nhật"; PointsElsewhere("1.2.3.4") → "Đang trỏ IP khác 1.2.3.4"; PointsToWan → "Trỏ đúng IP hiện tại"; Unknown → "Không kiểm tra được".
+  - API: `public_lookup_parse`, `public_lookup_404_null`, `resolve_a_parse` (MockWebServer, JSON `{"Answer":[{"type":1,"data":"1.2.3.4"},{"type":5,"data":"x."}]}` → `["1.2.3.4"]`).
+  - Provisioner: `inspect_health_for_enabled_entries` (Dyndns prefix `toanthangts` thử `toanthangts.cameratuson.com` không có rồi `toanthangts.cameratrungthuc.com` online; NO-IP `k.ddns.net` resolve ra WAN → PointsToWan; mục tắt không có trong map).
+- [ ] Step 2 chạy đỏ, Step 3 cài, Step 4 xanh, Step 5 commit `feat(ddns): read DDNS entries health and provider`.
+
+### Task 8: Bảng 4 mục DDNS trong hộp Cài DDNS (spec §10)
+
+**Files:** Modify `DdnsSetupDialog.kt`, `ScannerScreen.kt` (nếu cần nút Làm mới dùng `onReinspect`)
+- Bảng 4 mục, nhãn nhà cung cấp, tình trạng (màu xanh/đỏ/xám), không hiện mật khẩu; nút "Làm mới" gọi `onReinspect(user, pass)`.
+- `submit` dùng `dyndnsConflict` thay cho `activeOther`.
+- Kết quả cuối: dòng tóm tắt các mục khác đang bật kèm `healthText`.
+- [ ] `:app:testDebugUnitTest :app:assembleDebug` xanh; cài máy thật, mở Cài DDNS trên 192.168.1.252 (chỉ đọc, không bấm Tạo/Dùng lại) chụp bảng. Commit `feat(ddns): show all DVR DDNS entries with live status`.
