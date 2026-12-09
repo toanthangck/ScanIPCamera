@@ -24,8 +24,9 @@ class SubnetIpScanner {
 
     companion object {
         private const val TAG = "SubnetIpScanner"
-        private const val SENTINEL_TIMEOUT_MS = 80
-        private const val MAX_CONCURRENCY = 64
+        // 80 ms làm sót thiết bị Wi-Fi trả lời chậm; 250 ms vẫn nhanh vì cả dải chạy song song
+        private const val SENTINEL_TIMEOUT_MS = 250
+        private const val MAX_CONCURRENCY = 128
 
         // Common vendor MAC OUI prefixes (upper 3 bytes)
         private val DAHUA_OUIS = setOf(
@@ -85,7 +86,7 @@ class SubnetIpScanner {
         localIp: String,
         onProgress: (scanned: Int, total: Int) -> Unit,
         onDeviceFound: (CameraDevice) -> Unit
-    ) = withContext(Dispatchers.IO) {
+    ) = withContext(PortScannerUtils.SOCKET_IO) {
         val parts = localIp.trim().split(".")
         if (parts.size != 4) return@withContext
 
@@ -116,14 +117,13 @@ class SubnetIpScanner {
                             val isAlive = inArp || checkSentinelPorts(targetIp)
                             if (isAlive) {
                                 // Stage 2: Fast parallel check of all CCTV ports
-                                val (webPort, openPorts) = PortScannerUtils.detectWebAndOpenPorts(targetIp)
+                                // Dò thêm SSH (22): máy chủ có SSH mà không có RTSP thì không phải camera (isLikelyCctv)
+                                val (webPort, openPorts) = PortScannerUtils.detectWebAndOpenPorts(targetIp, extraPorts = listOf(22))
 
                                 if (openPorts.isNotEmpty()) {
                                     val mac = arpMap[targetIp] ?: getMacFromArp(targetIp)
                                     val (detectedBrand, modelName, serial) = detectBrandAndModel(targetIp, openPorts, mac)
 
-                                    val hasServerIndicators = openPorts.contains(22) && !openPorts.contains(554) && !openPorts.contains(37777) && !openPorts.contains(8000)
-                                    val isExplicitWebServer = modelName.contains("Server", ignoreCase = true) || modelName.contains("Máy chủ", ignoreCase = true)
 
                                     // Fallback brand recognition directly from open proprietary ports
                                     val brand = when {
@@ -134,14 +134,7 @@ class SubnetIpScanner {
                                         else -> DeviceBrand.UNKNOWN
                                     }
 
-                                    val isGenuineCctv = !hasServerIndicators && !isExplicitWebServer && (
-                                        openPorts.contains(554) ||
-                                        openPorts.contains(37777) ||
-                                        openPorts.contains(34567) ||
-                                        openPorts.contains(8899) ||
-                                        openPorts.contains(8000) ||
-                                        (brand != DeviceBrand.UNKNOWN && (openPorts.contains(80) || openPorts.contains(443) || openPorts.contains(8080)))
-                                    )
+                                    val isGenuineCctv = isLikelyCctv(openPorts, brand, modelName)
 
                                     if (isGenuineCctv) {
                                         val finalModelName = if (modelName.isBlank() || modelName == "Thiết bị mạng") {
@@ -216,8 +209,8 @@ class SubnetIpScanner {
     /**
      * Fast sentinel check: probes 80, 554, 37777, 8000 in parallel with a short timeout.
      */
-    private suspend fun checkSentinelPorts(ip: String): Boolean = withContext(Dispatchers.IO) {
-        val sentinelPorts = intArrayOf(80, 554, 37777, 8000)
+    private suspend fun checkSentinelPorts(ip: String): Boolean = withContext(PortScannerUtils.SOCKET_IO) {
+        val sentinelPorts = intArrayOf(80, 554, 37777, 8000, 34567)
         var alive = false
         coroutineScope {
             sentinelPorts.map { port ->

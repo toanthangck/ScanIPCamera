@@ -83,6 +83,7 @@ fun AccountDialog(
     onSaveCredentials: (user: String, camPass: String, nvrPass: String) -> Unit,
     onExportBackup: () -> Unit,
     onRestoreFile: (Uri) -> Unit,
+    onOpenDomains: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var pendingRestore by remember { mutableStateOf<Uri?>(null) }
@@ -97,7 +98,7 @@ fun AccountDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AccountCard(account, info, onLogin, onLogout)
+                    AccountCard(account, info, onLogin, onLogout, onOpenDomains)
                     ProfileCard(profile, onSaveProfile)
                     CredentialsCard(profile, onSaveCredentials)
                     BackupCard(projectCount, profile.lastSyncTimestamp, onExportBackup) {
@@ -143,7 +144,7 @@ private fun formatDate(iso: String?): String? = iso?.let {
 }
 
 @Composable
-private fun AccountCard(account: StoredSession?, info: AccountInfo?, onLogin: () -> Unit, onLogout: () -> Unit) =
+private fun AccountCard(account: StoredSession?, info: AccountInfo?, onLogin: () -> Unit, onLogout: () -> Unit, onOpenDomains: () -> Unit) =
     Section("Tài khoản CameraTuSon", Icons.Default.VerifiedUser) {
         if (account == null) {
             Text("Đăng nhập để cài DDNS cho đầu ghi và xem gói đang dùng. Dùng chung tài khoản với ddns.cameratuson.com.",
@@ -174,6 +175,7 @@ private fun AccountCard(account: StoredSession?, info: AccountInfo?, onLogin: ()
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        Button(onClick = onOpenDomains, modifier = Modifier.fillMaxWidth()) { Text("Tên miền của tôi") }
         OutlinedButton(onClick = onLogout, modifier = Modifier.align(Alignment.End)) {
             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp)); Text("Đăng xuất")

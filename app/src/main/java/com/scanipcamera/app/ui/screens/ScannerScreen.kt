@@ -111,6 +111,13 @@ fun ScannerScreen(
     var showHandoverDialog by remember { mutableStateOf(false) }
     var showSiteProjectsDialog by remember { mutableStateOf(false) }
     var showGoogleSyncDialog by remember { mutableStateOf(false) }
+    // Giữ khi xoay máy (dựng lại Activity), nếu không màn hình tên miền tự đóng
+    var showDomains by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var assignDomain by remember { mutableStateOf<com.scanipcamera.app.data.ddns.Subdomain?>(null) }
+    val ddnsPreselect by viewModel.ddnsPreselect.collectAsState()
+    var portEdit by remember { mutableStateOf<Pair<com.scanipcamera.app.data.model.CameraDevice, com.scanipcamera.app.data.config.PortKind>?>(null) }
+    val portChangeBusy by viewModel.portChangeBusy.collectAsState()
+    val portChangeError by viewModel.portChangeError.collectAsState()
     var customSubnetInput by remember { mutableStateOf("") }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -879,6 +886,9 @@ fun ScannerScreen(
                                 onTimeSyncClick = { viewModel.openTimeSyncDialog(device) },
                                 onDdnsClick = if (device.brand == com.scanipcamera.app.data.model.DeviceBrand.DAHUA) {
                                     { viewModel.openDdnsSetup(device) }
+                                } else null,
+                                onEditPort = if (com.scanipcamera.app.data.config.portChangeSupported(device.brand)) {
+                                    { kind -> viewModel.clearPortChangeError(); portEdit = device to kind }
                                 } else null
                             )
                         }
@@ -888,6 +898,42 @@ fun ScannerScreen(
         }
 
         // ================= DIALOGS =================
+        assignDomain?.let { sub ->
+            val candidates = devices.filter { it.brand == com.scanipcamera.app.data.model.DeviceBrand.DAHUA }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { assignDomain = null },
+                title = { Text("Gắn ${sub.fullDomain}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Chọn đầu ghi/camera Dahua trong mạng:", style = MaterialTheme.typography.bodySmall)
+                        if (candidates.isEmpty()) Text("Chưa quét thấy thiết bị Dahua nào. Bấm QUÉT MẠNG rồi thử lại.", color = colorScheme.error)
+                        candidates.forEach { d ->
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { assignDomain = null; viewModel.openDdnsSetup(d, sub.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("${d.model} · ${d.ipv4Address}", maxLines = 1) }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { assignDomain = null }) { Text("Huỷ") } }
+            )
+        }
+        if (showDomains) {
+            DomainsScreen(
+                vm = androidx.lifecycle.viewmodel.compose.viewModel<com.scanipcamera.app.ui.viewmodel.DomainsViewModel>(),
+                onAssign = { sub -> showDomains = false; assignDomain = sub },
+                onDismiss = { showDomains = false }
+            )
+        }
+        portEdit?.let { (dev, kind) ->
+            ChangePortDialog(
+                device = dev, kind = kind, others = remember(dev.id) { viewModel.otherDevicePorts(dev) },
+                busy = portChangeBusy, error = portChangeError,
+                onConfirm = { port -> viewModel.changeDevicePort(dev, kind, port) { portEdit = null } },
+                onDismiss = { if (!portChangeBusy) portEdit = null }
+            )
+        }
         // Config Dialog
         editingDevice?.let { device ->
             ConfigDialog(
@@ -1119,6 +1165,7 @@ fun ScannerScreen(
                 onSaveCredentials = { u, camP, nvrP -> viewModel.updateDefaultCredentials(u, camP, nvrP) },
                 onExportBackup = { viewModel.syncAllToGoogleCloud("Lưu file sao lưu") },
                 onRestoreFile = { uri -> viewModel.restoreBackupFromUri(uri) },
+                onOpenDomains = { showGoogleSyncDialog = false; showDomains = true },
                 onDismiss = { showGoogleSyncDialog = false }
             )
         }
@@ -1156,6 +1203,7 @@ fun ScannerScreen(
                 suggestedPhone = project?.customerPhone.orEmpty(),
                 onReinspect = { u, p -> viewModel.inspectDdns(u, p) },
                 onFixDns = { viewModel.fixDdnsDvrDns() },
+                preselectDomainId = ddnsPreselect,
                 onStart = { plan -> viewModel.startDdnsProvision(plan) },
                 onRetryWrite = { viewModel.retryDdnsWrite() },
                 onDismiss = { viewModel.closeDdnsSetup() }

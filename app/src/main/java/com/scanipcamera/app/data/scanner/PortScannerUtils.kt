@@ -13,6 +13,10 @@ import java.util.Collections
 
 object PortScannerUtils {
 
+    /** Kết nối socket chặn luồng: dùng nhóm luồng riêng (256) thay vì chung 64 luồng của Dispatchers.IO, để quét cả dải không phải xếp hàng. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val SOCKET_IO = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(256)
+
     val COMMON_CCTV_PORTS = intArrayOf(
         80, 8080, 8089, 81, 88, 8000, 8081, 8088, 8888, 82, 83, 85, 89,
         8008, 8082, 8085, 8090, 8686, 9000, 554, 8554, 37777, 34567, 8899, 443, 8443
@@ -20,6 +24,7 @@ object PortScannerUtils {
 
     // Non-HTTP ports that must NEVER be treated as Web management ports
     val NON_WEB_PORTS = setOf(
+        22,              // SSH (chỉ dò để nhận ra máy chủ)
         554, 8554,       // RTSP Video Streaming
         8000, 8200,      // Hikvision SDK / CommandPort
         37777, 37778,    // Dahua NetSDK
@@ -66,7 +71,7 @@ object PortScannerUtils {
         candidatePort: Int = 80,
         extraPorts: Collection<Int> = emptyList(),
         timeoutMs: Int = 150
-    ): Pair<Int, Set<Int>> = withContext(Dispatchers.IO) {
+    ): Pair<Int, Set<Int>> = withContext(SOCKET_IO) {
         val open = Collections.synchronizedSet(mutableSetOf<Int>())
         val targets = (listOf(candidatePort) + extraPorts + COMMON_CCTV_PORTS.toList())
             .filter { it in 1..65535 }

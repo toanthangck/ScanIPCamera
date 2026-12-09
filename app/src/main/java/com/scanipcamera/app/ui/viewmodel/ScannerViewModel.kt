@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.scanipcamera.app.data.auth.GoogleAuthManager
+import com.scanipcamera.app.data.config.portMap
 import com.scanipcamera.app.data.auth.GoogleUser
 import com.scanipcamera.app.data.config.CameraConfigService
 import com.scanipcamera.app.data.config.DahuaConfigurator
@@ -301,13 +302,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Quét thủ công (nút Quét): xoá danh sách và quét đầy đủ. */
+    /** Quét thủ công (nút Quét): quét đầy đủ, giữ danh sách và gỡ thiết bị không còn thấy. */
     fun startScanning() {
         viewModelScope.launch {
             fetchWanInfo()
             runScanLocked {
                 if (_scanMode.value == ScanMode.UDP_DISCOVERY) {
-                    scannerManager.startScan()
+                    // Không xoá trắng danh sách: thiết bị cũ giữ nguyên, quét xong gỡ cái không còn thấy
+                    scannerManager.startScan(clearExisting = false)
                 } else {
                     scannerManager.startSubnetScan()
                 }
@@ -474,7 +476,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         .filter { p -> p.devices.any { (d.macAddress.isNotBlank() && it.macAddress.equals(d.macAddress, true)) || it.ipv4Address == d.ipv4Address } }
         .maxByOrNull { it.createdAt }
 
-    fun openDdnsSetup(d: CameraDevice) {
+    private val _ddnsPreselect = MutableStateFlow<Int?>(null)
+    /** Tên miền (chưa nhận IP) chọn sẵn khi mở hộp Cài DDNS từ màn hình "Tên miền của tôi". */
+    val ddnsPreselect: StateFlow<Int?> = _ddnsPreselect.asStateFlow()
+
+    fun openDdnsSetup(d: CameraDevice, preselectDomainId: Int? = null) {
+        _ddnsPreselect.value = preselectDomainId
         if (ddnsSession.account.value == null) {
             ddnsPendingDevice = d
             openDdnsLogin()
@@ -515,6 +522,41 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             } finally {
                 _ddnsInspecting.value = false
             }
+        }
+    }
+
+    // ---------------- Đổi cổng Web / SDK / RTSP ----------------
+    private val portChanger by lazy { com.scanipcamera.app.data.config.PortChanger() }
+    private val _portChangeBusy = MutableStateFlow(false)
+    val portChangeBusy: StateFlow<Boolean> = _portChangeBusy.asStateFlow()
+    private val _portChangeError = MutableStateFlow<String?>(null)
+    val portChangeError: StateFlow<String?> = _portChangeError.asStateFlow()
+
+    /** Cổng tương ứng của các thiết bị khác trong danh sách (để cảnh báo trùng khi NAT). */
+    fun otherDevicePorts(d: CameraDevice): List<com.scanipcamera.app.data.config.OtherPorts> = devices.value
+        .filter { it.ipv4Address != d.ipv4Address }
+        .map { com.scanipcamera.app.data.config.OtherPorts(it.ipv4Address, it.portMap()) }
+
+    fun clearPortChangeError() { _portChangeError.value = null }
+
+    /** Ghi cổng mới (dùng tài khoản/mật khẩu đã nhập lúc quét), chờ cổng mới mở rồi cập nhật thẻ. Gọi [onDone] khi thành công. */
+    fun changeDevicePort(d: CameraDevice, kind: com.scanipcamera.app.data.config.PortKind, newPort: Int, onDone: () -> Unit) {
+        if (_portChangeBusy.value) return
+        viewModelScope.launch {
+            _portChangeBusy.value = true
+            _portChangeError.value = null
+            val (u, p) = ddnsDefaultCredentials(d)
+            val r = try { busy { portChanger.changePort(d, kind, newPort, u, p) } } finally { _portChangeBusy.value = false }
+            r.onSuccess {
+                val updated = when (kind) {
+                    com.scanipcamera.app.data.config.PortKind.WEB -> d.copy(httpPort = newPort)
+                    com.scanipcamera.app.data.config.PortKind.SDK -> d.copy(sdkPort = newPort)
+                    com.scanipcamera.app.data.config.PortKind.RTSP -> d.copy(rtspPort = newPort)
+                }
+                scannerManager.updateDeviceState(d, updated)
+                _userMessage.value = "Đã đổi cổng ${kind.label} của ${d.ipv4Address} thành $newPort"
+                onDone()
+            }.onFailure { _portChangeError.value = it.message ?: "Đổi cổng thất bại" }
         }
     }
 

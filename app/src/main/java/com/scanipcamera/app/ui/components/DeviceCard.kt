@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextAlign
+import com.scanipcamera.app.data.config.PortKind
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scanipcamera.app.data.model.CameraDevice
@@ -61,6 +64,8 @@ fun DeviceCard(
     onRebootClick: () -> Unit,
     onTimeSyncClick: () -> Unit,
     onDdnsClick: (() -> Unit)? = null,
+    /** Bấm ✏️ cạnh cổng; null = hãng không hỗ trợ đổi cổng (ẩn nút). */
+    onEditPort: ((PortKind) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -352,169 +357,39 @@ fun DeviceCard(
                         thickness = 0.6.dp
                     )
 
-                    // DÒNG 1: CÁC CỔNG DỊCH VỤ (Web, SDK, RTSP)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        // Web Port
-                        Surface(
-                            onClick = {
-                                val scheme = if (activeHttpPort == 443 || activeHttpPort == 8443) "https" else "http"
-                                val url = "$scheme://${device.ipv4Address}:$activeHttpPort"
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }.onFailure {
-                                    Toast.makeText(context, "Không mở được trình duyệt", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            shape = shapes.extraSmall,
-                            color = colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                            border = BorderStroke(0.6.dp, colorScheme.secondary.copy(alpha = 0.3f))
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Language,
-                                    contentDescription = null,
-                                    tint = colorScheme.secondary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = "Web:$activeHttpPort",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.sp,
-                                    color = colorScheme.onSecondaryContainer
-                                )
-                            }
-                        }
-
-                        // SDK Port
-                        val sdkVal = when {
-                            device.sdkPort > 0 -> device.sdkPort
-                            device.verifiedOpenPorts.contains(8000) -> 8000
-                            device.verifiedOpenPorts.contains(37777) -> 37777
-                            device.verifiedOpenPorts.contains(34567) -> 34567
-                            device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ -> 8000
-                            device.brand == DeviceBrand.DAHUA || device.brand == DeviceBrand.KBVISION || device.brand == DeviceBrand.IMOU -> 37777
-                            device.brand == DeviceBrand.XIONGMAI -> 34567
-                            else -> 0
-                        }
-                        if (sdkVal > 0) {
-                            Surface(
-                                onClick = onDiagnosticClick,
-                                shape = shapes.extraSmall,
-                                color = colorScheme.primaryContainer.copy(alpha = 0.5f),
-                                border = BorderStroke(0.6.dp, colorScheme.primary.copy(alpha = 0.3f))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DeveloperBoard,
-                                        contentDescription = null,
-                                        tint = colorScheme.primary,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = "SDK:$sdkVal",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 9.sp,
-                                        color = colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
-
-                        // RTSP Port
-                        val rtspVal = if (device.rtspPort > 0) device.rtspPort else 554
-                        Surface(
-                            shape = shapes.extraSmall,
-                            color = colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.6.dp, colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        ) {
-                            Text(
-                                text = "RTSP:$rtspVal",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 8.5.sp,
-                                color = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
+                    // HAI CỘT: trái S/N + MAC (bấm để sao chép), phải Web / SDK / RTSP xếp dọc (chấm = cổng đã thấy mở, ✏️ đổi cổng)
+                    val sdkVal = when {
+                        device.sdkPort > 0 -> device.sdkPort
+                        device.verifiedOpenPorts.contains(8000) -> 8000
+                        device.verifiedOpenPorts.contains(37777) -> 37777
+                        device.verifiedOpenPorts.contains(34567) -> 34567
+                        device.brand == DeviceBrand.HIKVISION || device.brand == DeviceBrand.EZVIZ -> 8000
+                        device.brand == DeviceBrand.DAHUA || device.brand == DeviceBrand.KBVISION || device.brand == DeviceBrand.IMOU -> 37777
+                        device.brand == DeviceBrand.XIONGMAI -> 34567
+                        else -> 0
                     }
-
-                    // DÒNG 2: THÔNG TIN PHẦN CỨNG (ĐỊA CHỈ MAC VÀ SỐ SERIAL S/N)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        // Bên trái: Địa chỉ MAC
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable {
-                                if (device.macAddress.isNotBlank()) {
-                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("MAC Address", device.macAddress))
-                                    Toast.makeText(context, "Đã sao chép MAC: ${device.macAddress}", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fingerprint,
-                                contentDescription = null,
-                                tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "MAC: ${device.macAddress.ifEmpty { "Chưa rõ" }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 9.sp,
-                                color = colorScheme.onSurfaceVariant
-                            )
+                    val rtspVal = if (device.rtspPort > 0) device.rtspPort else 554
+                    fun copy(label: String, value: String) {
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText(label, value))
+                        Toast.makeText(context, "Đã sao chép $label: $value", Toast.LENGTH_SHORT).show()
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            InfoLine("S/N", device.serialNumber.ifBlank { "Chưa rõ" }, colorScheme.primary,
+                                onCopy = device.serialNumber.takeIf { it.isNotBlank() }?.let { { copy("S/N", it) } })
+                            InfoLine("MAC", device.macAddress.ifBlank { "Chưa rõ" }, colorScheme.onSurfaceVariant,
+                                onCopy = device.macAddress.takeIf { it.isNotBlank() }?.let { { copy("MAC", it) } })
                         }
-
-                        // Bên phải: Số Serial (S/N)
-                        if (device.serialNumber.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("Serial Number", device.serialNumber))
-                                    Toast.makeText(context, "Đã sao chép S/N: ${device.serialNumber}", Toast.LENGTH_SHORT).show()
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tag,
-                                    contentDescription = null,
-                                    tint = colorScheme.primary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Text(
-                                    text = "S/N: ${device.serialNumber}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.sp,
-                                    color = colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        VerticalDivider(Modifier.padding(horizontal = 6.dp).fillMaxHeight(), thickness = 0.6.dp, color = colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            PortLine(Icons.Default.Language, "Web", activeHttpPort, activeHttpPort in device.verifiedOpenPorts, onEditPort?.let { { it(PortKind.WEB) } }) {
+                                val scheme = if (activeHttpPort == 443 || activeHttpPort == 8443) "https" else "http"
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://${device.ipv4Address}:$activeHttpPort"))) }
+                                    .onFailure { Toast.makeText(context, "Không mở được trình duyệt", Toast.LENGTH_SHORT).show() }
                             }
+                            if (sdkVal > 0) PortLine(Icons.Default.DeveloperBoard, "SDK", sdkVal, sdkVal in device.verifiedOpenPorts, onEditPort?.let { { it(PortKind.SDK) } }, onDiagnosticClick)
+                            PortLine(Icons.Default.PlayArrow, "RTSP", rtspVal, rtspVal in device.verifiedOpenPorts, onEditPort?.let { { it(PortKind.RTSP) } }, null)
                         }
                     }
 
@@ -685,5 +560,41 @@ fun DeviceCard(
                 }
             }
         }
+    }
+}
+
+/** Một dòng thông tin bên trái thẻ: nhãn cố định độ rộng, giá trị chữ đơn cách, nút sao chép. */
+@Composable
+private fun InfoLine(label: String, value: String, color: androidx.compose.ui.graphics.Color, onCopy: (() -> Unit)?) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(32.dp))
+        Text(value, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
+            color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (onCopy != null) Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép $label",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onCopy).padding(4.dp))
+    }
+}
+
+/** Một dòng cổng bên phải thẻ: biểu tượng, tên, số cổng căn phải, chấm trạng thái, nút sửa. */
+@Composable
+private fun PortLine(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, port: Int, open: Boolean,
+    onEdit: (() -> Unit)?, onClick: (() -> Unit)?
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(start = 2.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.width(30.dp))
+        Text("$port", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.End, modifier = Modifier.width(42.dp))
+        Spacer(Modifier.width(4.dp))
+        Box(Modifier.size(7.dp).clip(CircleShape).background(if (open) Color(0xFF16A34A) else cs.outlineVariant))
+        if (onEdit != null) Icon(Icons.Default.Edit, contentDescription = "Đổi cổng $label", tint = cs.primary,
+            modifier = Modifier.size(24.dp).clip(CircleShape).clickable(onClick = onEdit).padding(5.dp))
+        else Spacer(Modifier.width(6.dp))
     }
 }
