@@ -47,6 +47,21 @@ fun slotConflict(current: List<DahuaDdnsSettings>, slot: String, targetFqdn: Str
 fun dyndnsConflict(current: List<DahuaDdnsSettings>, targetFqdn: String, prefix: String): DahuaDdnsSettings? =
     slotConflict(current, DdnsProvisioner.DAHUA_TYPE, targetFqdn, prefix)
 
+/** Tên miền của tài khoản đang đăng nhập mà mục [e] đang trỏ tới (khớp tên đầy đủ, hoặc prefix không có dấu chấm). */
+fun ownSubdomainFor(e: DahuaDdnsSettings, subs: List<Subdomain>): Subdomain? {
+    val d = e.domain.trim().trimEnd('.')
+    if (d.isBlank()) return null
+    return subs.firstOrNull { it.fullDomain.equals(d, true) } ?: if (!d.contains('.')) subs.firstOrNull { it.prefix.equals(d, true) } else null
+}
+
+/** Tài khoản/mật khẩu DDNS trên đầu ghi có khớp máy chủ không; null nếu máy chủ không trả thông tin. */
+fun credsMatch(e: DahuaDdnsSettings, sub: Subdomain): Boolean? {
+    val u = sub.ddnsUsername ?: return null
+    val p = sub.ddnsPassword ?: return null
+    val userOk = e.username.equals(u, true) || e.username.equals(sub.prefix, true) || e.username.equals(sub.fullDomain, true)
+    return userOk && e.password == p
+}
+
 fun healthText(h: DdnsHealth): String = when (h) {
     is DdnsHealth.Online -> if (h.minutes != null) "Online · cập nhật ${ago(h.minutes)} trước" else "Online"
     is DdnsHealth.Offline -> if (h.minutes != null) "Offline · ${ago(h.minutes)} chưa cập nhật" else "Offline"

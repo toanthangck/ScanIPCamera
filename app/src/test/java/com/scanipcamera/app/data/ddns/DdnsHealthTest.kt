@@ -44,4 +44,20 @@ class DdnsHealthTest {
         assertEquals(dyn, slotConflict(listOf(noip, dyn), "Dyndns DDNS", "a.cameratuson.com", "a"))
         assertNull(slotConflict(listOf(dyn), "NO-IP DDNS", "a.cameratuson.com", "a"))
     }
+
+    private fun sub(prefix: String, full: String, u: String?, p: String?) = Subdomain(1, prefix, full, ddnsUsername = u, ddnsPassword = p)
+
+    @Test fun creds_match_and_mismatch() {
+        val e = DahuaDdnsSettings(true, "Dyndns DDNS", "ddnsvn.cameratuson.com", 80, "a.cameratuson.com", "a", "pw")
+        assertEquals(true, credsMatch(e, sub("a", "a.cameratuson.com", "a", "pw")))
+        assertEquals(false, credsMatch(e, sub("a", "a.cameratuson.com", "a", "other")))
+        assertEquals(null, credsMatch(e, sub("a", "a.cameratuson.com", null, null)))
+    }
+
+    @Test fun own_subdomain_by_fqdn_or_prefix() {
+        val subs = listOf(sub("toanthangts", "toanthangts.cameratrungthuc.com", "toanthangts", "p"), sub("b", "b.cameratuson.com", "b", "p"))
+        assertEquals("b.cameratuson.com", ownSubdomainFor(s("Dyndns DDNS", "x", "B.cameratuson.com"), subs)?.fullDomain)
+        assertEquals("toanthangts.cameratrungthuc.com", ownSubdomainFor(s("Dyndns DDNS", "ddnsvn.cameratuson.com", "toanthangts"), subs)?.fullDomain)
+        assertNull(ownSubdomainFor(s("NO-IP DDNS", "x", "k.ddns.net"), subs))
+    }
 }

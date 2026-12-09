@@ -13,10 +13,14 @@ data class DahuaDdnsSettings(
     val serverPort: Int,
     val domain: String,
     val username: String,
-    val password: String
+    val password: String,
+    /** Chu kỳ đầu ghi gửi cập nhật IP (phút); null = không rõ / giữ nguyên khi ghi. */
+    val keepAliveMin: Int? = null,
+    /** Tên miền mặc định Dahua (mục Private DDNS), null nếu không có. */
+    val defaultHostName: String? = null
 ) {
     override fun toString(): String =
-        "DahuaDdnsSettings(enabled=$enabled, serverType=$serverType, serverHost=$serverHost, serverPort=$serverPort, domain=$domain, username=$username, password=***)"
+        "DahuaDdnsSettings(enabled=$enabled, serverType=$serverType, serverHost=$serverHost, serverPort=$serverPort, domain=$domain, username=$username, password=***, keepAliveMin=$keepAliveMin)"
 }
 
 /** Đọc/sửa cấu hình "DDNS" dạng JSON của NetSDK (GetNewDevConfig/SetNewDevConfig). */
@@ -32,7 +36,9 @@ object DahuaDdnsJson {
             serverPort = o.get("Port")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
             domain = o.str("HostName"),
             username = o.str("UserName"),
-            password = o.str("Password")
+            password = o.str("Password"),
+            keepAliveMin = o.get("KeepAlive")?.takeIf { it.isJsonPrimitive }?.asInt,
+            defaultHostName = o.get("DefaultHostName")?.takeIf { it.isJsonObject }?.asJsonObject?.str("HostName")?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -49,6 +55,7 @@ object DahuaDdnsJson {
         target.addProperty("HostName", s.domain)
         target.addProperty("UserName", s.username)
         target.addProperty("Password", s.password)
+        s.keepAliveMin?.let { target.addProperty("KeepAlive", it) }
         return arr.toString()
     }
 

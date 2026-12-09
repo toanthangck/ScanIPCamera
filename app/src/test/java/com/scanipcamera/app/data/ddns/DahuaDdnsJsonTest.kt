@@ -13,7 +13,7 @@ class DahuaDdnsJsonTest {
     @Test fun read_parses_entries() {
         val list = DahuaDdnsJson.read(sample)
         assertEquals(4, list.size)
-        assertEquals(DahuaDdnsSettings(true, "Dyndns DDNS", "cameratrungthuc.com", 80, "backhoahuong", "backhoahuong", "x2"), list[1])
+        assertEquals(DahuaDdnsSettings(true, "Dyndns DDNS", "cameratrungthuc.com", 80, "backhoahuong", "backhoahuong", "x2", keepAliveMin = 5), list[1])
         assertEquals("Private DDNS", list[0].serverType)
     }
 
@@ -24,7 +24,7 @@ class DahuaDdnsJsonTest {
 
     @Test fun apply_sets_target_entry() {
         val out = DahuaDdnsJson.read(DahuaDdnsJson.apply(sample, target))
-        assertEquals(target, out[1])
+        assertEquals(target.copy(keepAliveMin = 5), out[1])
     }
 
     @Test fun apply_leaves_other_entries_untouched() {
@@ -48,4 +48,21 @@ class DahuaDdnsJsonTest {
     }
 
     @Test fun password_not_in_toString() = assertFalse(target.toString().contains("secretpw"))
+
+    @Test fun read_parses_keepalive_and_default_host() {
+        val list = DahuaDdnsJson.read(sample)
+        assertEquals(5, list[0].keepAliveMin)
+        assertEquals("14A78BC4B209.dahuaddns.com", list[0].defaultHostName)
+        assertEquals(null, list[1].defaultHostName)
+    }
+
+    @Test fun apply_sets_keepalive_when_given() {
+        val arr = JsonParser.parseString(DahuaDdnsJson.apply(sample, target.copy(keepAliveMin = 10))).asJsonArray
+        assertEquals(10, arr[1].asJsonObject.get("KeepAlive").asInt)
+    }
+
+    @Test fun apply_keeps_keepalive_when_null() {
+        val arr = JsonParser.parseString(DahuaDdnsJson.apply(sample, target)).asJsonArray
+        assertEquals(5, arr[1].asJsonObject.get("KeepAlive").asInt)
+    }
 }
