@@ -19,12 +19,15 @@ class CamDdnsApi(
     private val baseUrl: String = BASE_URL,
     private val client: OkHttpClient = defaultClient(),
     private val ipv4LookupUrl: String = IPV4_LOOKUP_URL,
+    private val dohUrl: String = DOH_URL,
     private val tokenProvider: () -> String?
 ) {
     companion object {
         const val BASE_URL = "https://ddns.cameratuson.com"
         /** Giống trang web (client-ip.js): khi máy chủ chỉ thấy IPv6 thì tự hỏi IPv4 công cộng. */
         const val IPV4_LOOKUP_URL = "https://api4.ipify.org?format=json"
+        /** DNS công cộng (DoH, JSON) để xem tên miền của nhà cung cấp khác đang trỏ về IP nào. */
+        const val DOH_URL = "https://dns.google/resolve"
         private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         private const val NETWORK_ERROR = "Không kết nối được máy chủ DDNS"
         private val JSON = "application/json; charset=utf-8".toMediaType()
@@ -64,6 +67,32 @@ class CamDdnsApi(
             status = str("status").orEmpty(), expiresAt = str("expires_at"), daysLeft = int("days_left"),
             used = int("used") ?: 0, hostnameLimit = limit
         )
+    }
+
+    /** Tình trạng một tên miền trên máy chủ (không cần đăng nhập). Không có trên hệ thống thì null. */
+    suspend fun publicLookup(fqdn: String): LookupResult? = try {
+        val o = call("GET", "/api/public/lookup?domain=" + java.net.URLEncoder.encode(fqdn, "UTF-8"), null, token = null, authRequired = false).asJsonObject
+        LookupResult(
+            o.get("domain")?.takeUnless { it.isJsonNull }?.asString ?: fqdn,
+            o.get("status")?.takeUnless { it.isJsonNull }?.asString.orEmpty(),
+            o.get("minutes_since_update")?.takeUnless { it.isJsonNull }?.asInt
+        )
+    } catch (e: DdnsApiException) {
+        if (e.httpCode == 404) null else throw e
+    }
+
+    /** Các IPv4 mà [host] đang trỏ tới theo DNS công cộng; lỗi mạng thì ném [DdnsApiException]. */
+    suspend fun resolveA(host: String): List<String> = withContext(Dispatchers.IO) {
+        val url = dohUrl + "?name=" + java.net.URLEncoder.encode(host, "UTF-8") + "&type=A"
+        try {
+            client.newCall(Request.Builder().url(url).header("Accept", "application/dns-json").get().build()).execute().use { r ->
+                if (!r.isSuccessful) throw DdnsApiException(r.code, NETWORK_ERROR)
+                val ans = JsonParser.parseString(r.body?.string().orEmpty()).asJsonObject.getAsJsonArray("Answer") ?: return@use emptyList()
+                ans.map { it.asJsonObject }.filter { it.get("type")?.asInt == 1 }.map { it.get("data").asString }
+            }
+        } catch (e: IOException) {
+            throw DdnsApiException(0, NETWORK_ERROR)
+        }
     }
 
     suspend fun rootDomains(): List<RootDomain> =

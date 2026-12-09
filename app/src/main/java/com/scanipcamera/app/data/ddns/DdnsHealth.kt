@@ -1,0 +1,59 @@
+package com.scanipcamera.app.data.ddns
+
+/** Ai đứng sau một mục DDNS trên đầu ghi (đoán theo địa chỉ máy chủ / tên miền). */
+enum class DdnsProvider { CAMERATUSON, NOIP, DAHUA, OTHER }
+
+/** Tình trạng chạy thật của một mục DDNS đang bật. */
+sealed interface DdnsHealth {
+    data class Online(val minutes: Int?) : DdnsHealth
+    data class Offline(val minutes: Int?) : DdnsHealth
+    object PointsToWan : DdnsHealth
+    data class PointsElsewhere(val ip: String) : DdnsHealth
+    object Unknown : DdnsHealth
+}
+
+/** Kết quả `GET /api/public/lookup` của máy chủ CameraTuSon. */
+data class LookupResult(val domain: String, val status: String, val minutesSinceUpdate: Int?)
+
+val CAMERATUSON_ROOTS = listOf("cameratuson.com", "cameratrungthuc.com")
+private val NOIP_SUFFIXES = listOf(
+    "no-ip.com", "noip.com", "no-ip.org", "no-ip.biz", "no-ip.info", "ddns.net", "hopto.org", "zapto.org", "sytes.net",
+    "servebeer.com", "serveftp.com", "servehttp.com", "myftp.biz", "myftp.org", "redirectme.net", "ddnsking.com", "3utilities.com"
+)
+
+private fun String.isUnder(root: String): Boolean {
+    val h = trim().trimEnd('.').lowercase(); val r = root.lowercase()
+    return h == r || h.endsWith(".$r")
+}
+
+fun ddnsProvider(s: DahuaDdnsSettings, ownRoots: Collection<String>): DdnsProvider {
+    val roots = (CAMERATUSON_ROOTS + ownRoots).distinct()
+    val names = listOf(s.serverHost, s.domain).filter { it.isNotBlank() }
+    return when {
+        s.serverType.equals("Private DDNS", true) || names.any { it.isUnder("dahuaddns.com") } -> DdnsProvider.DAHUA
+        names.any { n -> roots.any { n.isUnder(it) } } -> DdnsProvider.CAMERATUSON
+        names.any { n -> NOIP_SUFFIXES.any { n.isUnder(it) } } -> DdnsProvider.NOIP
+        else -> DdnsProvider.OTHER
+    }
+}
+
+/** Mục Dyndns đang bật với tên miền khác tên sắp cài (cần hỏi ghi đè); mục khác (NO-IP của khách…) không tính. */
+fun dyndnsConflict(current: List<DahuaDdnsSettings>, targetFqdn: String, prefix: String): DahuaDdnsSettings? =
+    current.firstOrNull {
+        it.enabled && it.serverType.equals(DdnsProvisioner.DAHUA_TYPE, true) && it.domain.isNotBlank() &&
+            !it.domain.equals(targetFqdn, true) && !it.domain.equals(prefix, true)
+    }
+
+fun healthText(h: DdnsHealth): String = when (h) {
+    is DdnsHealth.Online -> if (h.minutes != null) "Online · cập nhật ${ago(h.minutes)} trước" else "Online"
+    is DdnsHealth.Offline -> if (h.minutes != null) "Offline · ${ago(h.minutes)} chưa cập nhật" else "Offline"
+    DdnsHealth.PointsToWan -> "Trỏ đúng IP hiện tại"
+    is DdnsHealth.PointsElsewhere -> "Đang trỏ IP khác ${h.ip}"
+    DdnsHealth.Unknown -> "Không kiểm tra được"
+}
+
+private fun ago(minutes: Int): String = when {
+    minutes < 60 -> "$minutes phút"
+    minutes < 60 * 24 -> "${minutes / 60} giờ"
+    else -> "${minutes / (60 * 24)} ngày"
+}

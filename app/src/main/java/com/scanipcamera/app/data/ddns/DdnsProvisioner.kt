@@ -13,6 +13,8 @@ interface DdnsBackend {
     suspend fun createSubdomain(req: SubdomainCreate): Subdomain
     suspend fun routerConfigs(subdomainId: Int): RouterConfigs
     suspend fun checkPorts(host: String, ports: List<Int>): Map<Int, Boolean>
+    suspend fun publicLookup(fqdn: String): LookupResult?
+    suspend fun resolveA(host: String): List<String>
 }
 
 /** Phía đầu ghi mà [DdnsProvisioner] cần (bản thật bọc [DahuaNetSdkManager]). */
@@ -36,7 +38,9 @@ data class InspectResult(
     val existing: Subdomain? = null,
     val rootDomains: List<RootDomain> = emptyList(),
     val wanIp: String? = null,
-    val backendError: String? = null
+    val backendError: String? = null,
+    /** Tình trạng chạy thật của từng mục DDNS đang bật, theo `serverType`. */
+    val health: Map<String, DdnsHealth> = emptyMap()
 )
 
 data class ProvisionPlan(
@@ -80,16 +84,48 @@ class DdnsProvisioner(
         val current = dvr.getDdnsConfig(t).getOrElse { return InspectResult(dvrError = it.message ?: "Không đọc được DDNS của đầu ghi") }
         return try {
             val subs = backend.listSubdomains()
+            val roots = backend.rootDomains()
+            val wan = runCatching { backend.myIp() }.getOrNull()
             InspectResult(
                 currentDdns = current,
                 existing = subs.firstOrNull { DdnsNaming.noteMatchesDevice(it.notes, t.serial, t.mac) },
-                rootDomains = backend.rootDomains(),
-                wanIp = runCatching { backend.myIp() }.getOrNull()
+                rootDomains = roots,
+                wanIp = wan,
+                health = healthOf(current, roots.map { it.domain }, wan)
             )
         } catch (e: DdnsAuthException) {
             InspectResult(currentDdns = current, backendError = RELOGIN)
         } catch (e: Exception) {
             InspectResult(currentDdns = current, backendError = e.message ?: "Lỗi máy chủ DDNS")
+        }
+    }
+
+    /** Kiểm tra từng mục đang bật: tên miền CameraTuSon hỏi máy chủ, nhà cung cấp khác tra DNS và so với IP WAN. */
+    suspend fun healthOf(entries: List<DahuaDdnsSettings>, ownRoots: List<String>, wanIp: String?): Map<String, DdnsHealth> =
+        entries.filter { it.enabled && it.domain.isNotBlank() }.associate { e ->
+            e.serverType to when (ddnsProvider(e, ownRoots)) {
+                DdnsProvider.CAMERATUSON -> cameratusonHealth(e.domain, ownRoots)
+                DdnsProvider.DAHUA -> DdnsHealth.Unknown
+                else -> dnsHealth(e.domain, wanIp)
+            }
+        }
+
+    private suspend fun cameratusonHealth(name: String, ownRoots: List<String>): DdnsHealth {
+        val candidates = if (name.contains('.')) listOf(name) else (CAMERATUSON_ROOTS + ownRoots).distinct().map { "$name.$it" }
+        for (fqdn in candidates) {
+            val r = try { backend.publicLookup(fqdn) } catch (e: Exception) { return DdnsHealth.Unknown } ?: continue
+            return if (r.status.equals("online", true)) DdnsHealth.Online(r.minutesSinceUpdate) else DdnsHealth.Offline(r.minutesSinceUpdate)
+        }
+        return DdnsHealth.Unknown
+    }
+
+    private suspend fun dnsHealth(host: String, wanIp: String?): DdnsHealth {
+        if (wanIp == null || !host.contains('.')) return DdnsHealth.Unknown
+        val ips = try { backend.resolveA(host) } catch (e: Exception) { return DdnsHealth.Unknown }
+        return when {
+            ips.isEmpty() -> DdnsHealth.Unknown
+            wanIp in ips -> DdnsHealth.PointsToWan
+            else -> DdnsHealth.PointsElsewhere(ips.first())
         }
     }
 
@@ -165,6 +201,8 @@ class SessionDdnsBackend(private val session: CamDdnsSession) : DdnsBackend {
     override suspend fun createSubdomain(req: SubdomainCreate) = session.call { createSubdomain(req) }
     override suspend fun routerConfigs(subdomainId: Int) = session.call { routerConfigs(subdomainId) }
     override suspend fun checkPorts(host: String, ports: List<Int>) = session.call { checkPorts(host, ports) }
+    override suspend fun publicLookup(fqdn: String) = session.api.publicLookup(fqdn)
+    override suspend fun resolveA(host: String) = session.api.resolveA(host)
 }
 
 /** Bản thật: đầu ghi Dahua qua NetSDK. */

@@ -28,6 +28,11 @@ class DdnsProvisionerTest {
         var checkedPorts: List<Int>? = null
         override suspend fun rootDomains() = listOf(RootDomain(1, "cameratrungthuc.com", true), RootDomain(2, "cameratuson.com", false))
         override suspend fun myIp() = wan
+        var lookups = mutableMapOf<String, LookupResult>()
+        var aRecords = mutableMapOf<String, List<String>>()
+        val lookedUp = mutableListOf<String>()
+        override suspend fun publicLookup(fqdn: String): LookupResult? { lookedUp += fqdn; return lookups[fqdn] }
+        override suspend fun resolveA(host: String): List<String> = aRecords[host] ?: emptyList()
         override suspend fun listSubdomains(): List<Subdomain> {
             if (authFail) throw DdnsAuthException()
             listCalls++
@@ -162,5 +167,24 @@ class DdnsProvisionerTest {
         prov(b, FakeDvr()).provision(target.copy(httpPort = 0, rtspPort = 37777), plan).toList()
         assertEquals(listOf(37777), b.checkedPorts)
         assertEquals("37777", b.lastCreate!!.checkPorts)
+    }
+
+    @Test fun inspect_health_for_enabled_entries() = runTest {
+        val b = FakeBackend().apply {
+            lookups["toanthangts.cameratrungthuc.com"] = LookupResult("toanthangts.cameratrungthuc.com", "online", 2)
+            aRecords["k.ddns.net"] = listOf("113.186.180.52")
+        }
+        val d = FakeDvr().apply {
+            current = listOf(
+                DahuaDdnsSettings(false, "Private DDNS", "www.dahuaddns.com", 12366, "x.dahuaddns.com", "", ""),
+                DahuaDdnsSettings(true, "Dyndns DDNS", "ddnsvn.cameratuson.com", 80, "toanthangts", "toanthangts", "p"),
+                DahuaDdnsSettings(true, "NO-IP DDNS", "dynupdate.no-ip.com", 80, "k.ddns.net", "k", "p")
+            )
+        }
+        val r = prov(b, d).inspect(target)
+        assertEquals(DdnsHealth.Online(2), r.health["Dyndns DDNS"])
+        assertEquals(DdnsHealth.PointsToWan, r.health["NO-IP DDNS"])
+        assertEquals(null, r.health["Private DDNS"])
+        assertEquals(listOf("toanthangts.cameratrungthuc.com"), b.lookedUp.filter { it.endsWith("cameratrungthuc.com") })
     }
 }

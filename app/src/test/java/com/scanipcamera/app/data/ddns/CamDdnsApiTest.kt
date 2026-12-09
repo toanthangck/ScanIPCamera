@@ -141,6 +141,24 @@ class CamDdnsApiTest {
         assertNull(a.expiresAt); assertNull(a.daysLeft); assertEquals(3, a.hostnameLimit)
     }
 
+    @Test fun public_lookup_parse() = runTest {
+        server.enqueue(json(200, """{"domain":"a.cameratuson.com","status":"online","minutes_since_update":3}"""))
+        assertEquals(LookupResult("a.cameratuson.com", "online", 3), api.publicLookup("a.cameratuson.com"))
+        assertEquals("/api/public/lookup?domain=a.cameratuson.com", server.takeRequest().path)
+    }
+
+    @Test fun public_lookup_404_null() = runTest {
+        server.enqueue(json(404, """{"detail":"Không tìm thấy tên miền này trên hệ thống"}"""))
+        assertNull(api.publicLookup("x.cameratuson.com"))
+    }
+
+    @Test fun resolve_a_parse() = runTest {
+        server.enqueue(json(200, """{"Status":0,"Answer":[{"type":5,"data":"x."},{"type":1,"data":"1.2.3.4"}]}"""))
+        val a = CamDdnsApi(baseUrl = server.url("/").toString().trimEnd('/'), dohUrl = server.url("/resolve").toString(), tokenProvider = { token })
+        assertEquals(listOf("1.2.3.4"), a.resolveA("k.ddns.net"))
+        assertEquals("/resolve?name=k.ddns.net&type=A", server.takeRequest().path)
+    }
+
     @Test fun network_error_message() = runTest {
         server.shutdown()
         try { api.rootDomains(); fail() } catch (e: DdnsApiException) { assertEquals("Không kết nối được máy chủ DDNS", e.message) }

@@ -1,0 +1,39 @@
+package com.scanipcamera.app.data.ddns
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class DdnsHealthTest {
+    private fun s(type: String, host: String, domain: String = "", enabled: Boolean = true) =
+        DahuaDdnsSettings(enabled, type, host, 80, domain, "", "")
+    private val roots = listOf("cameratuson.com", "cameratrungthuc.com")
+
+    @Test fun provider_by_host() {
+        assertEquals(DdnsProvider.CAMERATUSON, ddnsProvider(s("Dyndns DDNS", "ddnsvn.cameratuson.com", "toanthangts"), roots))
+        assertEquals(DdnsProvider.CAMERATUSON, ddnsProvider(s("NO-IP DDNS", "cameratrungthuc.com", "a"), roots))
+        assertEquals(DdnsProvider.NOIP, ddnsProvider(s("NO-IP DDNS", "dynupdate.no-ip.com", "abc.ddns.net"), roots))
+        assertEquals(DdnsProvider.NOIP, ddnsProvider(s("NO-IP DDNS", "", "nha.hopto.org"), roots))
+        assertEquals(DdnsProvider.DAHUA, ddnsProvider(s("Private DDNS", "www.dahuaddns.com"), roots))
+        assertEquals(DdnsProvider.DAHUA, ddnsProvider(s("Private DDNS", ""), roots))
+        assertEquals(DdnsProvider.OTHER, ddnsProvider(s("Dyndns DDNS", "members.dyndns.org", "x.dyndns.org"), roots))
+    }
+
+    @Test fun conflict_only_dyndns() {
+        val noip = s("NO-IP DDNS", "dynupdate.no-ip.com", "k.ddns.net")
+        assertNull(dyndnsConflict(listOf(noip), "a.cameratuson.com", "a"))
+        val dyn = s("Dyndns DDNS", "ddnsvn.cameratuson.com", "toanthangts")
+        assertEquals(dyn, dyndnsConflict(listOf(noip, dyn), "a.cameratuson.com", "a"))
+        assertNull(dyndnsConflict(listOf(s("Dyndns DDNS", "ddnsvn.cameratuson.com", "a.cameratuson.com")), "a.cameratuson.com", "a"))
+        assertNull(dyndnsConflict(listOf(s("Dyndns DDNS", "ddnsvn.cameratuson.com", "toanthangts", enabled = false)), "a.cameratuson.com", "a"))
+    }
+
+    @Test fun health_texts() {
+        assertEquals("Online · cập nhật 2 phút trước", healthText(DdnsHealth.Online(2)))
+        assertEquals("Offline · 1 ngày chưa cập nhật", healthText(DdnsHealth.Offline(1487)))
+        assertEquals("Offline · 3 giờ chưa cập nhật", healthText(DdnsHealth.Offline(190)))
+        assertEquals("Đang trỏ IP khác 1.2.3.4", healthText(DdnsHealth.PointsElsewhere("1.2.3.4")))
+        assertEquals("Trỏ đúng IP hiện tại", healthText(DdnsHealth.PointsToWan))
+        assertEquals("Không kiểm tra được", healthText(DdnsHealth.Unknown))
+    }
+}
