@@ -3,6 +3,7 @@ package com.scanipcamera.app.data.ddns
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.google.gson.Gson
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,8 @@ data class StoredSession(val token: String, val displayName: String, val email: 
 interface TokenStore {
     fun read(): StoredSession?
     fun write(s: StoredSession?)
+    fun readAccount(): AccountInfo?
+    fun writeAccount(a: AccountInfo?)
 }
 
 /** Lưu phiên DDNS trong EncryptedSharedPreferences (khoá trong Android Keystore). */
@@ -43,6 +46,15 @@ class EncryptedTokenStore(context: Context) : TokenStore {
         if (s == null) p.edit().clear().apply()
         else p.edit().putString("token", s.token).putString("name", s.displayName).putString("email", s.email).apply()
     }
+
+    override fun readAccount(): AccountInfo? = prefs?.getString("account", null)?.let {
+        runCatching { Gson().fromJson(it, AccountInfo::class.java) }.getOrNull()
+    }
+
+    override fun writeAccount(a: AccountInfo?) {
+        val p = prefs ?: return
+        if (a == null) p.edit().remove("account").apply() else p.edit().putString("account", Gson().toJson(a)).apply()
+    }
 }
 
 /** Phiên đăng nhập tài khoản cameratuson.com dùng cho tính năng DDNS (không bắt buộc với phần còn lại của app). */
@@ -54,6 +66,22 @@ class CamDdnsSession(
     val account: StateFlow<StoredSession?> = _account.asStateFlow()
 
     val api: CamDdnsApi = apiFactory { _account.value?.token }
+
+    private val _accountInfo = MutableStateFlow(if (_account.value != null) store.readAccount() else null)
+    /** Gói tài khoản (bản gần nhất đã lưu, làm mới bằng [refreshAccount]). */
+    val accountInfo: StateFlow<AccountInfo?> = _accountInfo.asStateFlow()
+
+    /** Lấy lại gói từ máy chủ. Lỗi mạng: giữ bản cũ. 401: xoá phiên và ném [DdnsAuthException]. */
+    suspend fun refreshAccount(): AccountInfo? {
+        if (_account.value == null) return null
+        return try {
+            call { account() }.also { store.writeAccount(it); _accountInfo.value = it }
+        } catch (e: DdnsAuthException) {
+            throw e
+        } catch (e: Exception) {
+            _accountInfo.value
+        }
+    }
 
     suspend fun loginPassword(username: String, password: String): LoginOutcome = remember(api.loginPassword(username, password))
 
@@ -82,6 +110,8 @@ class CamDdnsSession(
 
     private fun clear() {
         store.write(null)
+        store.writeAccount(null)
         _account.value = null
+        _accountInfo.value = null
     }
 }

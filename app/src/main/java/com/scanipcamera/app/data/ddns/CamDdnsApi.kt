@@ -54,6 +54,18 @@ class CamDdnsApi(
         call("POST", "/api/auth/logout", emptyMap<String, Any>(), tokenProvider(), authRequired = true)
     }
 
+    suspend fun account(): AccountInfo {
+        val o = call("GET", "/api/user/account", null, tokenProvider(), authRequired = true).asJsonObject
+        fun str(k: String) = o.get(k)?.takeUnless { it.isJsonNull }?.asString
+        fun int(k: String) = o.get(k)?.takeUnless { it.isJsonNull }?.asInt
+        val limit = o.getAsJsonObject("limits")?.get("hostnames")?.takeUnless { it.isJsonNull }?.asInt
+        return AccountInfo(
+            tier = str("tier") ?: "free", tierName = str("tier_name").orEmpty(), badgeColor = str("badge_color"),
+            status = str("status").orEmpty(), expiresAt = str("expires_at"), daysLeft = int("days_left"),
+            used = int("used") ?: 0, hostnameLimit = limit
+        )
+    }
+
     suspend fun rootDomains(): List<RootDomain> =
         parse(call("GET", "/api/user/domains", null, tokenProvider(), authRequired = true), object : TypeToken<List<RootDomain>>() {})
 

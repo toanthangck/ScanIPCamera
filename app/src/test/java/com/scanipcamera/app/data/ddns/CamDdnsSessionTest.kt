@@ -11,9 +11,41 @@ import org.junit.Before
 import org.junit.Test
 
 class CamDdnsSessionTest {
-    private class FakeTokenStore(var saved: StoredSession? = null) : TokenStore {
+    private class FakeTokenStore(var saved: StoredSession? = null, var savedAccount: AccountInfo? = null) : TokenStore {
         override fun read() = saved
-        override fun write(s: StoredSession?) { saved = s }
+        override fun write(s: StoredSession?) { saved = s; if (s == null) savedAccount = null }
+        override fun readAccount() = savedAccount
+        override fun writeAccount(a: AccountInfo?) { savedAccount = a }
+    }
+    private val accountJson = """{"tier":"premium","tier_name":"Premium","badge_color":"#1E1B4B","status":"active","expires_at":"2033-12-01T16:59:59","days_left":2548,"used":2,"limits":{"hostnames":300,"brand_domains":3}}"""
+    private val gold = AccountInfo("gold", "Vàng", "#D4A017", "active", null, null, 1, 100)
+
+    @Test fun login_then_refresh_stores_account() = runTest {
+        val store = FakeTokenStore()
+        val s = session(store)
+        server.enqueue(json(200, """{"access_token":"abc"}""")); server.enqueue(json(200, me))
+        s.loginPassword("trung", "pw")
+        server.enqueue(json(200, accountJson))
+        s.refreshAccount()
+        assertEquals("premium", s.accountInfo.value?.tier)
+        assertEquals("premium", store.savedAccount?.tier)
+    }
+
+    @Test fun account_network_error_keeps_cached() = runTest {
+        val store = FakeTokenStore(StoredSession("old", "Trung", null), gold)
+        val s = session(store)
+        assertEquals(gold, s.accountInfo.value)
+        server.shutdown()
+        assertEquals(gold, s.refreshAccount())
+        assertEquals("old", s.account.value?.token)
+    }
+
+    @Test fun account_401_clears_session() = runTest {
+        val store = FakeTokenStore(StoredSession("old", "Trung", null), gold)
+        val s = session(store)
+        server.enqueue(json(401, """{"detail":"Token không hợp lệ"}"""))
+        try { s.refreshAccount(); fail() } catch (e: DdnsAuthException) { }
+        assertNull(s.account.value); assertNull(s.accountInfo.value); assertNull(store.savedAccount)
     }
 
     private lateinit var server: MockWebServer

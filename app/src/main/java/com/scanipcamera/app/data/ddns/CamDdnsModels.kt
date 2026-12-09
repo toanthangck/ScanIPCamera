@@ -64,3 +64,15 @@ class DdnsAuthException(message: String = "Phiên đăng nhập đã hết hạn
 
 /** Lỗi từ máy chủ DDNS; [message] là `detail` tiếng Việt do máy chủ trả về. */
 class DdnsApiException(val httpCode: Int, message: String) : Exception(message)
+
+/** Gói tài khoản hiện tại, từ `GET /api/user/account` (tên và màu gói do admin cấu hình trên máy chủ). */
+data class AccountInfo(
+    val tier: String,
+    val tierName: String,
+    val badgeColor: String?,
+    val status: String,
+    val expiresAt: String?,
+    val daysLeft: Int?,
+    val used: Int,
+    val hostnameLimit: Int?
+)

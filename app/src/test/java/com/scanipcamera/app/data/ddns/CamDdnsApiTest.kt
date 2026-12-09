@@ -5,6 +5,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -124,6 +125,20 @@ class CamDdnsApiTest {
         server.enqueue(json(200, """{"ip":"2001:ee0::1"}"""))
         val v4api = CamDdnsApi(baseUrl = server.url("/").toString().trimEnd('/'), ipv4LookupUrl = server.url("/v4").toString(), tokenProvider = { token })
         assertEquals(null, v4api.myIp())
+    }
+
+    @Test fun account_parse() = runTest {
+        server.enqueue(json(200, """{"tier":"premium","tier_name":"Premium","badge_color":"#1E1B4B","status":"active","expires_at":"2033-12-01T16:59:59","days_left":2548,"used":2,"limits":{"hostnames":300,"brand_domains":3}}"""))
+        assertEquals(AccountInfo("premium", "Premium", "#1E1B4B", "active", "2033-12-01T16:59:59", 2548, 2, 300), api.account())
+        val req = server.takeRequest()
+        assertEquals("/api/user/account", req.path)
+        assertEquals("Bearer t", req.getHeader("Authorization"))
+    }
+
+    @Test fun account_parse_null_expiry() = runTest {
+        server.enqueue(json(200, """{"tier":"free","tier_name":"Miễn phí","badge_color":"#94A3B8","status":"parked","expires_at":null,"days_left":null,"used":0,"limits":{"hostnames":3}}"""))
+        val a = api.account()
+        assertNull(a.expiresAt); assertNull(a.daysLeft); assertEquals(3, a.hostnameLimit)
     }
 
     @Test fun network_error_message() = runTest {
