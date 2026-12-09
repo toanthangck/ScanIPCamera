@@ -48,7 +48,9 @@ data class ProvisionPlan(
     val rootDomainId: Int,
     val customerName: String?,
     val customerPhone: String?,
-    val reuse: Subdomain? = null
+    val reuse: Subdomain? = null,
+    /** Mục DDNS trên đầu ghi sẽ ghi vào: [DdnsProvisioner.DAHUA_TYPE] (mặc định) hoặc [DdnsProvisioner.NOIP_TYPE]. */
+    val slot: String = DdnsProvisioner.DAHUA_TYPE
 )
 
 enum class Stage { CREATE, WRITE, WAIT_IP, PORTS }
@@ -74,6 +76,8 @@ class DdnsProvisioner(
 ) {
     companion object {
         const val DAHUA_TYPE = "Dyndns DDNS"
+        /** Đã thử thật 2026-12-09: bộ cập nhật NO-IP của Dahua gửi /nic/update tới máy chủ CameraTuSon và được nhận. */
+        const val NOIP_TYPE = "NO-IP DDNS"
         const val DAHUA_PORT = 80
         private const val RELOGIN = "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại"
     }
@@ -156,7 +160,7 @@ class DdnsProvisioner(
             emit(ProvisionStep.Writing)
             val cfg = backend.routerConfigs(created.id)
             val settings = DahuaDdnsSettings(
-                enabled = true, serverType = DAHUA_TYPE, serverHost = cfg.serverAddress, serverPort = DAHUA_PORT,
+                enabled = true, serverType = plan.slot, serverHost = cfg.serverAddress, serverPort = DAHUA_PORT,
                 domain = created.fullDomain, username = cfg.username.ifBlank { created.ddnsUsername ?: created.prefix },
                 password = cfg.token
             )

@@ -75,7 +75,8 @@ import com.scanipcamera.app.data.ddns.DdnsHealth
 import com.scanipcamera.app.data.ddns.DdnsNaming
 import com.scanipcamera.app.data.ddns.DdnsProvider
 import com.scanipcamera.app.data.ddns.ddnsProvider
-import com.scanipcamera.app.data.ddns.dyndnsConflict
+import com.scanipcamera.app.data.ddns.DdnsProvisioner
+import com.scanipcamera.app.data.ddns.slotConflict
 import com.scanipcamera.app.data.ddns.healthText
 import com.scanipcamera.app.data.ddns.InspectResult
 import com.scanipcamera.app.data.ddns.ProvisionPlan
@@ -115,6 +116,7 @@ fun DdnsSetupDialog(
     var rootId by remember(device.id) { mutableStateOf<Int?>(null) }
     var pendingPlan by remember { mutableStateOf<ProvisionPlan?>(null) }
     var showPass by remember { mutableStateOf(false) }
+    var slot by remember(device.id) { mutableStateOf(DdnsProvisioner.DAHUA_TYPE) }
 
     val roots = remember(inspect) { DdnsNaming.orderRoots(inspect?.rootDomains.orEmpty()) }
     LaunchedEffect(roots) { if (rootId == null || roots.none { it.id == rootId }) rootId = DdnsNaming.defaultRootId(roots) }
@@ -134,7 +136,7 @@ fun DdnsSetupDialog(
     fun submit(plan: ProvisionPlan) {
         val target = plan.reuse?.fullDomain ?: "${plan.prefix}.$rootName"
         // Chỉ hỏi khi chính mục Dyndns đang dùng tên khác; NO-IP… của khách không bao giờ bị ghi
-        if (dyndnsConflict(inspect?.currentDdns.orEmpty(), target, plan.prefix) != null) pendingPlan = plan else onStart(plan)
+        if (slotConflict(inspect?.currentDdns.orEmpty(), plan.slot, target, plan.prefix) != null) pendingPlan = plan else onStart(plan)
     }
 
     Dialog(onDismissRequest = { if (!running) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -174,6 +176,7 @@ fun DdnsSetupDialog(
                         if (inspect != null && inspect.dvrError == null) {
                             DdnsEntriesTable(inspect.currentDdns, inspect.health, ownRoots)
                         }
+                        if (ready && steps.isEmpty()) SlotPicker(slot, inspect?.currentDdns.orEmpty(), ownRoots) { slot = it }
                         if (!inspecting && !running && steps.isEmpty()) {
                             OutlinedButton(onClick = { onReinspect(user, pass) }, modifier = Modifier.align(Alignment.End)) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
@@ -189,7 +192,7 @@ fun DdnsSetupDialog(
                             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("ĐẦU GHI NÀY ĐÃ CÓ TÊN MIỀN", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 Text(existing.fullDomain, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                Button(onClick = { submit(ProvisionPlan(existing.prefix, rootId ?: 0, null, null, reuse = existing)) }, modifier = Modifier.fillMaxWidth()) {
+                                Button(onClick = { submit(ProvisionPlan(existing.prefix, rootId ?: 0, null, null, reuse = existing, slot = slot)) }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Dùng lại & ghi vào đầu ghi")
                                 }
                             }
@@ -236,7 +239,7 @@ fun DdnsSetupDialog(
                         InfoRow("Model", device.model)
                         InfoRow("IP WAN", inspect?.wanIp ?: "không xác định")
                         Button(
-                            onClick = { submit(ProvisionPlan(prefix, rootId ?: 0, customer, phone)) },
+                            onClick = { submit(ProvisionPlan(prefix, rootId ?: 0, customer, phone, slot = slot)) },
                             enabled = DdnsNaming.isValidPrefix(prefix) && rootId != null,
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) { Text("Tạo & cài vào đầu ghi", fontWeight = FontWeight.Bold) }
@@ -248,7 +251,7 @@ fun DdnsSetupDialog(
                         if (steps.lastOrNull() is ProvisionStep.Done) {
                             val created = steps.filterIsInstance<ProvisionStep.Created>().lastOrNull()?.sub?.fullDomain
                             inspect?.currentDdns.orEmpty()
-                                .filter { it.enabled && it.domain.isNotBlank() && !it.serverType.equals("Dyndns DDNS", true) && !it.domain.equals(created, true) }
+                                .filter { it.enabled && it.domain.isNotBlank() && !it.serverType.equals(slot, true) && !it.domain.equals(created, true) }
                                 .forEach { e ->
                                     val h = inspect?.health?.get(e.serverType) ?: DdnsHealth.Unknown
                                     StepLine(if (h is DdnsHealth.Online || h == DdnsHealth.PointsToWan) 1 else 2,
@@ -274,11 +277,16 @@ fun DdnsSetupDialog(
         AlertDialog(
             onDismissRequest = { pendingPlan = null },
             icon = { Icon(Icons.Default.Warning, contentDescription = null) },
-            title = { Text("Ghi đè mục Dyndns?") },
+            title = { Text("Ghi đè mục ${slotName(plan.slot)}?") },
             text = {
-                val c = dyndnsConflict(inspect?.currentDdns.orEmpty(), plan.reuse?.fullDomain ?: "${plan.prefix}.$rootName", plan.prefix)
-                Text("Mục Dyndns của đầu ghi đang dùng ${c?.domain} (${c?.serverHost}). Mục này sẽ được ghi đè bằng tên miền mới; " +
-                    "các mục khác (NO-IP, Dahua…) giữ nguyên. Ghi đè?")
+                val c = slotConflict(inspect?.currentDdns.orEmpty(), plan.slot, plan.reuse?.fullDomain ?: "${plan.prefix}.$rootName", plan.prefix)
+                val customers = c != null && ddnsProvider(c, ownRoots) != DdnsProvider.CAMERATUSON
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Mục ${slotName(plan.slot)} của đầu ghi đang dùng ${c?.domain} (${c?.serverHost}). Mục này sẽ được ghi đè bằng tên miền mới; " +
+                        "các mục khác giữ nguyên.")
+                    if (customers) Text("Đây là tên miền ${providerName(ddnsProvider(c!!, ownRoots))} của khách: ghi đè thì tên miền ${c.domain} sẽ ngừng cập nhật IP.",
+                        color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
             },
             confirmButton = { Button(onClick = { pendingPlan = null; onStart(plan) }) { Text("Ghi đè") } },
             dismissButton = { TextButton(onClick = { pendingPlan = null }) { Text("Huỷ") } }
@@ -464,6 +472,37 @@ private fun DdnsEntriesTable(entries: List<DahuaDdnsSettings>, health: Map<Strin
                         .filterNotNull().joinToString(" · ")
                     if (server.isNotBlank()) Text(server, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (e.enabled && h != null) Text(healthText(h), style = MaterialTheme.typography.bodySmall, color = tone, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/** Chọn mục DDNS trên đầu ghi sẽ ghi tên miền CameraTuSon vào (mặc định Dyndns). */
+@Composable
+private fun SlotPicker(slot: String, entries: List<DahuaDdnsSettings>, ownRoots: List<String>, onPick: (String) -> Unit) {
+    Text("GHI TÊN MIỀN CAMERATUSON VÀO MỤC", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(Modifier.selectableGroup()) {
+        listOf(DdnsProvisioner.DAHUA_TYPE, DdnsProvisioner.NOIP_TYPE).forEach { type ->
+            val e = entries.firstOrNull { it.serverType.equals(type, true) }
+            val note = when {
+                e == null || !e.enabled || e.domain.isBlank() -> "đang tắt"
+                ddnsProvider(e, ownRoots) == DdnsProvider.CAMERATUSON -> "đang dùng ${e.domain} (CameraTuSon)"
+                else -> "đang chạy ${e.domain} của khách (${providerName(ddnsProvider(e, ownRoots))})"
+            }
+            val warn = e != null && e.enabled && e.domain.isNotBlank() && ddnsProvider(e, ownRoots) != DdnsProvider.CAMERATUSON
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .selectable(selected = slot == type, onClick = { onPick(type) }, role = Role.RadioButton).padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(selected = slot == type, onClick = null)
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(slotName(type) + if (type == DdnsProvisioner.DAHUA_TYPE) " (mặc định)" else "", style = MaterialTheme.typography.bodyLarge)
+                    Text(note, style = MaterialTheme.typography.bodySmall,
+                        color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

@@ -37,12 +37,15 @@ fun ddnsProvider(s: DahuaDdnsSettings, ownRoots: Collection<String>): DdnsProvid
     }
 }
 
-/** Mục Dyndns đang bật với tên miền khác tên sắp cài (cần hỏi ghi đè); mục khác (NO-IP của khách…) không tính. */
-fun dyndnsConflict(current: List<DahuaDdnsSettings>, targetFqdn: String, prefix: String): DahuaDdnsSettings? =
+/** Mục [slot] đang bật với tên miền khác tên sắp cài (cần hỏi ghi đè); các mục khác (NO-IP của khách…) không tính. */
+fun slotConflict(current: List<DahuaDdnsSettings>, slot: String, targetFqdn: String, prefix: String): DahuaDdnsSettings? =
     current.firstOrNull {
-        it.enabled && it.serverType.equals(DdnsProvisioner.DAHUA_TYPE, true) && it.domain.isNotBlank() &&
+        it.enabled && it.serverType.equals(slot, true) && it.domain.isNotBlank() &&
             !it.domain.equals(targetFqdn, true) && !it.domain.equals(prefix, true)
     }
+
+fun dyndnsConflict(current: List<DahuaDdnsSettings>, targetFqdn: String, prefix: String): DahuaDdnsSettings? =
+    slotConflict(current, DdnsProvisioner.DAHUA_TYPE, targetFqdn, prefix)
 
 fun healthText(h: DdnsHealth): String = when (h) {
     is DdnsHealth.Online -> if (h.minutes != null) "Online · cập nhật ${ago(h.minutes)} trước" else "Online"

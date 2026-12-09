@@ -36,4 +36,12 @@ class DdnsHealthTest {
         assertEquals("Trỏ đúng IP hiện tại", healthText(DdnsHealth.PointsToWan))
         assertEquals("Không kiểm tra được", healthText(DdnsHealth.Unknown))
     }
+
+    @Test fun conflict_for_selected_slot() {
+        val noip = s("NO-IP DDNS", "dynupdate.no-ip.com", "k.ddns.net")
+        val dyn = s("Dyndns DDNS", "ddnsvn.cameratuson.com", "toanthangts")
+        assertEquals(noip, slotConflict(listOf(noip, dyn), "NO-IP DDNS", "a.cameratuson.com", "a"))
+        assertEquals(dyn, slotConflict(listOf(noip, dyn), "Dyndns DDNS", "a.cameratuson.com", "a"))
+        assertNull(slotConflict(listOf(dyn), "NO-IP DDNS", "a.cameratuson.com", "a"))
+    }
 }

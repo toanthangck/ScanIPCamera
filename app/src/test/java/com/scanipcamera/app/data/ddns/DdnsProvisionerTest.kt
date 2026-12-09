@@ -187,4 +187,11 @@ class DdnsProvisionerTest {
         assertEquals(null, r.health["Private DDNS"])
         assertEquals(listOf("toanthangts.cameratrungthuc.com"), b.lookedUp.filter { it.endsWith("cameratrungthuc.com") })
     }
+
+    @Test fun provision_writes_selected_slot() = runTest {
+        val d = FakeDvr()
+        prov(FakeBackend(), d).provision(target, plan.copy(slot = DdnsProvisioner.NOIP_TYPE)).toList()
+        assertEquals("NO-IP DDNS", d.written?.serverType)
+        assertEquals("nhaanhhung.cameratuson.com", d.written?.domain)
+    }
 }
