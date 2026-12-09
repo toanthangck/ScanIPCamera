@@ -111,6 +111,8 @@ fun ScannerScreen(
     var showHandoverDialog by remember { mutableStateOf(false) }
     var showSiteProjectsDialog by remember { mutableStateOf(false) }
     var showGoogleSyncDialog by remember { mutableStateOf(false) }
+    var showDomains by remember { mutableStateOf(false) }
+    var assignDomain by remember { mutableStateOf<com.scanipcamera.app.data.ddns.Subdomain?>(null) }
     var portEdit by remember { mutableStateOf<Pair<com.scanipcamera.app.data.model.CameraDevice, com.scanipcamera.app.data.config.PortKind>?>(null) }
     val portChangeBusy by viewModel.portChangeBusy.collectAsState()
     val portChangeError by viewModel.portChangeError.collectAsState()
@@ -894,6 +896,13 @@ fun ScannerScreen(
         }
 
         // ================= DIALOGS =================
+        if (showDomains) {
+            DomainsScreen(
+                vm = androidx.lifecycle.viewmodel.compose.viewModel<com.scanipcamera.app.ui.viewmodel.DomainsViewModel>(),
+                onAssign = { sub -> showDomains = false; assignDomain = sub },
+                onDismiss = { showDomains = false }
+            )
+        }
         portEdit?.let { (dev, kind) ->
             ChangePortDialog(
                 device = dev, kind = kind, others = remember(dev.id) { viewModel.otherDevicePorts(dev) },
@@ -1133,6 +1142,7 @@ fun ScannerScreen(
                 onSaveCredentials = { u, camP, nvrP -> viewModel.updateDefaultCredentials(u, camP, nvrP) },
                 onExportBackup = { viewModel.syncAllToGoogleCloud("Lưu file sao lưu") },
                 onRestoreFile = { uri -> viewModel.restoreBackupFromUri(uri) },
+                onOpenDomains = { showGoogleSyncDialog = false; showDomains = true },
                 onDismiss = { showGoogleSyncDialog = false }
             )
         }
