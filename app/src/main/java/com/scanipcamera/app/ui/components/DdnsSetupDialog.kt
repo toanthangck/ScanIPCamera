@@ -192,7 +192,7 @@ fun DdnsSetupDialog(
                             prefix, { v -> prefix = v.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' } },
                             Modifier.fillMaxWidth(), singleLine = true, label = { Text("Tên miền") }, isError = prefixError,
                             // Dòng hỗ trợ luôn có (kể cả khi hợp lệ) để giao diện không nhảy khi gõ
-                            supportingText = { Text(if (prefixError) "3–40 ký tự a-z, 0-9, gạch ngang; không bắt đầu/kết thúc bằng gạch ngang" else "Chỉ dùng a-z, 0-9 và dấu gạch ngang") }
+                            supportingText = { Text(if (prefixError) "Cần 3–40 ký tự, không bắt đầu/kết thúc bằng -" else "Chỉ dùng a-z, 0-9 và dấu gạch ngang") }
                         )
                         Text("Tên miền gốc", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (roots.isEmpty()) ErrorLine("Tài khoản chưa được cấp tên miền gốc nào")
