@@ -44,4 +44,13 @@ object DdnsNaming {
         val slug = words.replace(Regex("[^a-z0-9]+"), "-").trim('-').take(MAX_LEN).trim('-')
         return slug.takeIf { isValidPrefix(it) }
     }
+
+    private val PREFERRED_ROOTS = listOf("cameratuson.com", "cameratrungthuc.com")
+
+    /** cameratuson.com trước, rồi cameratrungthuc.com, rồi các tên miền khác giữ thứ tự máy chủ trả về. */
+    fun orderRoots(roots: List<RootDomain>): List<RootDomain> =
+        roots.withIndex().sortedWith(compareBy({ PREFERRED_ROOTS.indexOf(it.value.domain.lowercase()).let { p -> if (p < 0) PREFERRED_ROOTS.size else p } }, { it.index }))
+            .map { it.value }
+
+    fun defaultRootId(roots: List<RootDomain>): Int? = orderRoots(roots).firstOrNull()?.id
 }

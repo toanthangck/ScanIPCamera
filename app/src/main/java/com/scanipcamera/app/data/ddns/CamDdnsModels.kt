@@ -18,8 +18,12 @@ sealed interface LoginOutcome {
 data class RootDomain(
     val id: Int,
     val domain: String,
-    @SerializedName("is_primary") val isPrimary: Boolean = false
-)
+    @SerializedName("is_primary") val isPrimary: Boolean = false,
+    @SerializedName("owner_user_id") val ownerUserId: Int? = null
+) {
+    /** Tên miền thương hiệu riêng của người dùng (không phải tên miền hệ thống). */
+    val isBrand: Boolean get() = ownerUserId != null
+}
 
 data class Subdomain(
     val id: Int,
