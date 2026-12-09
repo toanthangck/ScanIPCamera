@@ -13,6 +13,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.RadioButton
@@ -69,7 +70,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.scanipcamera.app.data.ddns.DahuaDdnsSettings
+import com.scanipcamera.app.data.ddns.DdnsHealth
 import com.scanipcamera.app.data.ddns.DdnsNaming
+import com.scanipcamera.app.data.ddns.DdnsProvider
+import com.scanipcamera.app.data.ddns.ddnsProvider
+import com.scanipcamera.app.data.ddns.dyndnsConflict
+import com.scanipcamera.app.data.ddns.healthText
 import com.scanipcamera.app.data.ddns.InspectResult
 import com.scanipcamera.app.data.ddns.ProvisionPlan
 import com.scanipcamera.app.data.ddns.ProvisionStep
@@ -115,7 +122,7 @@ fun DdnsSetupDialog(
     val ready = inspect != null && inspect.dvrError == null && inspect.backendError == null
     val failed = steps.lastOrNull() as? ProvisionStep.Failed
     val showForm = ready && (steps.isEmpty() || (failed?.stage == Stage.CREATE)) && !running
-    val activeOther = inspect?.currentDdns.orEmpty().filter { it.enabled && it.serverType != "Private DDNS" }
+    val ownRoots = remember(roots) { roots.map { it.domain } }
     val prefixError = prefix.isNotEmpty() && !DdnsNaming.isValidPrefix(prefix)
     val currentStep = when { steps.isNotEmpty() && failed?.stage != Stage.CREATE -> 3; ready -> 2; else -> 1 }
     val doneSteps = buildSet {
@@ -126,8 +133,8 @@ fun DdnsSetupDialog(
 
     fun submit(plan: ProvisionPlan) {
         val target = plan.reuse?.fullDomain ?: "${plan.prefix}.$rootName"
-        val others = activeOther.filterNot { it.domain.equals(target, true) || it.domain.equals(plan.prefix, true) }
-        if (others.isNotEmpty()) pendingPlan = plan else onStart(plan)
+        // Chỉ hỏi khi chính mục Dyndns đang dùng tên khác; NO-IP… của khách không bao giờ bị ghi
+        if (dyndnsConflict(inspect?.currentDdns.orEmpty(), target, plan.prefix) != null) pendingPlan = plan else onStart(plan)
     }
 
     Dialog(onDismissRequest = { if (!running) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -165,10 +172,13 @@ fun DdnsSetupDialog(
                         inspect?.dvrError?.let { ErrorLine(it) }
                         inspect?.backendError?.let { ErrorLine(it) }
                         if (inspect != null && inspect.dvrError == null) {
-                            InfoRow("DDNS đang dùng", if (activeOther.isEmpty()) "Tắt" else activeOther.joinToString("; ") { "${it.domain} · ${it.serverHost}" })
+                            DdnsEntriesTable(inspect.currentDdns, inspect.health, ownRoots)
                         }
                         if (!inspecting && !running && steps.isEmpty()) {
-                            OutlinedButton(onClick = { onReinspect(user, pass) }, modifier = Modifier.align(Alignment.End)) { Text("Kiểm tra lại") }
+                            OutlinedButton(onClick = { onReinspect(user, pass) }, modifier = Modifier.align(Alignment.End)) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                                Text(if (inspect == null || inspect.dvrError != null) "Kiểm tra" else "Làm mới")
+                            }
                         }
                     }
 
@@ -235,6 +245,16 @@ fun DdnsSetupDialog(
                     // ---------- Bước 3: tiến độ
                     if (steps.isNotEmpty()) StepCard(3, "Cài đặt & kiểm tra", done = 3 in doneSteps) {
                         ProgressLines(steps, running, device)
+                        if (steps.lastOrNull() is ProvisionStep.Done) {
+                            val created = steps.filterIsInstance<ProvisionStep.Created>().lastOrNull()?.sub?.fullDomain
+                            inspect?.currentDdns.orEmpty()
+                                .filter { it.enabled && it.domain.isNotBlank() && !it.serverType.equals("Dyndns DDNS", true) && !it.domain.equals(created, true) }
+                                .forEach { e ->
+                                    val h = inspect?.health?.get(e.serverType) ?: DdnsHealth.Unknown
+                                    StepLine(if (h is DdnsHealth.Online || h == DdnsHealth.PointsToWan) 1 else 2,
+                                        "${slotName(e.serverType)} (${providerName(ddnsProvider(e, ownRoots))}): ${e.domain} · ${healthText(h)}")
+                                }
+                        }
                         if (failed != null && failed.stage == Stage.WRITE && failed.created != null) {
                             ManualCredentials(failed.created, failed.message)
                             Button(onClick = onRetryWrite, enabled = !running) { Text("Thử ghi lại") }
@@ -254,10 +274,11 @@ fun DdnsSetupDialog(
         AlertDialog(
             onDismissRequest = { pendingPlan = null },
             icon = { Icon(Icons.Default.Warning, contentDescription = null) },
-            title = { Text("Đầu ghi đang dùng DDNS khác") },
+            title = { Text("Ghi đè mục Dyndns?") },
             text = {
-                Text("Đầu ghi đang dùng DDNS " + activeOther.joinToString(", ") { "${it.domain} (${it.serverHost})" } +
-                    ". Mục Dyndns sẽ được ghi đè bằng tên miền mới; các mục khác giữ nguyên. Ghi đè?")
+                val c = dyndnsConflict(inspect?.currentDdns.orEmpty(), plan.reuse?.fullDomain ?: "${plan.prefix}.$rootName", plan.prefix)
+                Text("Mục Dyndns của đầu ghi đang dùng ${c?.domain} (${c?.serverHost}). Mục này sẽ được ghi đè bằng tên miền mới; " +
+                    "các mục khác (NO-IP, Dahua…) giữ nguyên. Ghi đè?")
             },
             confirmButton = { Button(onClick = { pendingPlan = null; onStart(plan) }) { Text("Ghi đè") } },
             dismissButton = { TextButton(onClick = { pendingPlan = null }) { Text("Huỷ") } }
@@ -393,4 +414,58 @@ private fun InfoRow(label: String, value: String) = Row {
 private fun AssistChipLabel(text: String) = Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
     Text(text, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSecondaryContainer)
+}
+
+private fun slotName(serverType: String) = when {
+    serverType.equals("Private DDNS", true) -> "Dahua DDNS"
+    else -> serverType.removeSuffix(" DDNS")
+}
+
+private fun providerName(p: DdnsProvider) = when (p) {
+    DdnsProvider.CAMERATUSON -> "CameraTuSon"
+    DdnsProvider.NOIP -> "No-IP"
+    DdnsProvider.DAHUA -> "Dahua"
+    DdnsProvider.OTHER -> "Khác"
+}
+
+/** Bảng các mục DDNS đọc từ đầu ghi: bật/tắt, nhà cung cấp, máy chủ, tên miền, tài khoản, tình trạng (không hiện mật khẩu). */
+@Composable
+private fun DdnsEntriesTable(entries: List<DahuaDdnsSettings>, health: Map<String, DdnsHealth>, ownRoots: List<String>) {
+    Text("DDNS TRÊN ĐẦU GHI", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (entries.isEmpty()) { Text("Không đọc được mục DDNS nào", style = MaterialTheme.typography.bodySmall); return }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        entries.forEach { e ->
+            val provider = ddnsProvider(e, ownRoots)
+            val h = health[e.serverType]
+            val tone = when {
+                !e.enabled -> MaterialTheme.colorScheme.outline
+                h is DdnsHealth.Online || h == DdnsHealth.PointsToWan -> OkGreen
+                h is DdnsHealth.Offline || h is DdnsHealth.PointsElsewhere -> MaterialTheme.colorScheme.error
+                else -> Color(0xFFD97706)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (e.enabled) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (e.enabled) tone.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(tone))
+                        Spacer(Modifier.width(8.dp))
+                        Text(slotName(e.serverType), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (e.enabled) "Bật" else "Tắt", style = MaterialTheme.typography.labelMedium, color = tone, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        if (e.enabled || e.domain.isNotBlank()) AssistChipLabel(providerName(provider))
+                    }
+                    if (e.domain.isNotBlank()) Text(e.domain, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                    val server = listOf(e.serverHost.takeIf { it.isNotBlank() }?.let { "$it:${e.serverPort}" }, e.username.takeIf { it.isNotBlank() }?.let { "TK: $it" })
+                        .filterNotNull().joinToString(" · ")
+                    if (server.isNotBlank()) Text(server, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (e.enabled && h != null) Text(healthText(h), style = MaterialTheme.typography.bodySmall, color = tone, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }
