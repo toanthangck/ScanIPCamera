@@ -45,5 +45,10 @@
 # Tink (androidx.security-crypto) tham chiếu chú thích errorprone chỉ dùng lúc biên dịch
 -dontwarn com.google.errorprone.annotations.**
 
+# Gson TypeToken: giữ tham số kiểu của TypeToken và các lớp con ẩn danh
+# (thiếu thì R8 bỏ "<T>" và Gson báo "TypeToken must be created with a type argument")
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+
 # Model Gson của tính năng DDNS (đọc/ghi theo tên trường)
 -keep class com.scanipcamera.app.data.ddns.** { *; }

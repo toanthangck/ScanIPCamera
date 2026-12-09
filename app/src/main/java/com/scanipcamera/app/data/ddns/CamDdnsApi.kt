@@ -18,10 +18,14 @@ import java.util.concurrent.TimeUnit
 class CamDdnsApi(
     private val baseUrl: String = BASE_URL,
     private val client: OkHttpClient = defaultClient(),
+    private val ipv4LookupUrl: String = IPV4_LOOKUP_URL,
     private val tokenProvider: () -> String?
 ) {
     companion object {
         const val BASE_URL = "https://ddns.cameratuson.com"
+        /** Giống trang web (client-ip.js): khi máy chủ chỉ thấy IPv6 thì tự hỏi IPv4 công cộng. */
+        const val IPV4_LOOKUP_URL = "https://api4.ipify.org?format=json"
+        private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         private const val NETWORK_ERROR = "Không kết nối được máy chủ DDNS"
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
@@ -55,7 +59,21 @@ class CamDdnsApi(
 
     suspend fun myIp(): String? {
         val o = call("GET", "/api/user/my-ip", null, tokenProvider(), authRequired = false).asJsonObject
-        return o.get("ip")?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+        o.get("ip")?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }?.let { return it }
+        // Điện thoại đi IPv6 tới máy chủ: máy chủ trả ip=null, needs_client_v4=true
+        return lookupIpv4()
+    }
+
+    private suspend fun lookupIpv4(): String? = withContext(Dispatchers.IO) {
+        try {
+            client.newCall(Request.Builder().url(ipv4LookupUrl).get().build()).execute().use { r ->
+                if (!r.isSuccessful) return@use null
+                val ip = JsonParser.parseString(r.body?.string().orEmpty()).asJsonObject.get("ip")
+                ip?.takeUnless { it.isJsonNull }?.asString?.takeIf { IPV4.matches(it) }
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     suspend fun listSubdomains(): List<Subdomain> =

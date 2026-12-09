@@ -110,6 +110,22 @@ class CamDdnsApiTest {
         assertEquals("113.186.180.52", api.myIp())
     }
 
+    @Test fun my_ip_falls_back_to_ipv4_lookup_when_server_sees_ipv6() = runTest {
+        server.enqueue(json(200, """{"ip":null,"ipv6":"2001:ee0::1","needs_client_v4":true}"""))
+        server.enqueue(json(200, """{"ip":"14.171.31.105"}"""))
+        val v4api = CamDdnsApi(baseUrl = server.url("/").toString().trimEnd('/'), ipv4LookupUrl = server.url("/v4").toString(), tokenProvider = { token })
+        assertEquals("14.171.31.105", v4api.myIp())
+        assertEquals("/api/user/my-ip", server.takeRequest().path)
+        assertEquals("/v4", server.takeRequest().path)
+    }
+
+    @Test fun my_ip_ipv4_lookup_rejects_non_ipv4() = runTest {
+        server.enqueue(json(200, """{"ip":null,"needs_client_v4":true}"""))
+        server.enqueue(json(200, """{"ip":"2001:ee0::1"}"""))
+        val v4api = CamDdnsApi(baseUrl = server.url("/").toString().trimEnd('/'), ipv4LookupUrl = server.url("/v4").toString(), tokenProvider = { token })
+        assertEquals(null, v4api.myIp())
+    }
+
     @Test fun network_error_message() = runTest {
         server.shutdown()
         try { api.rootDomains(); fail() } catch (e: DdnsApiException) { assertEquals("Không kết nối được máy chủ DDNS", e.message) }

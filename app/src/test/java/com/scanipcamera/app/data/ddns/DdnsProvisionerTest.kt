@@ -41,7 +41,8 @@ class DdnsProvisionerTest {
             subs.add(s); return s
         }
         override suspend fun routerConfigs(subdomainId: Int) = RouterConfigs("nhaanhhung.cameratuson.com", "nhaanhhung", "nhaanhhung", "p1", "cameratrungthuc.com", "nhaanhhung")
-        override suspend fun checkPorts(host: String, ports: List<Int>): Map<Int, Boolean> { checkedPorts = ports; return ports.associateWith { it != 80 } }
+        var checkedHost: String? = null
+        override suspend fun checkPorts(host: String, ports: List<Int>): Map<Int, Boolean> { checkedHost = host; checkedPorts = ports; return ports.associateWith { it != 80 } }
     }
 
     private class FakeDvr(var loginError: String? = null, var writeError: String? = null) : DvrDdnsPort {
@@ -117,9 +118,17 @@ class DdnsProvisionerTest {
         assertEquals("Ghi cấu hình DDNS thất bại", last.message)
     }
 
+    @Test fun provision_checks_ports_on_confirmed_ip_not_domain() = runTest {
+        // DNS (cả DNS của máy chủ) có thể còn nhớ 0.0.0.0 ngay sau khi tạo; kiểm tra bằng IP đầu ghi vừa báo về
+        val b = FakeBackend()
+        prov(b, FakeDvr()).provision(target, plan).toList()
+        assertEquals("113.186.180.52", b.checkedHost)
+    }
+
     @Test fun provision_ip_timeout_still_checks_ports() = runTest {
         val b = FakeBackend().apply { checkinAfterLists = Int.MAX_VALUE }
         val steps = prov(b, FakeDvr()).provision(target, plan).toList()
+        assertEquals("nhaanhhung.cameratuson.com", b.checkedHost)
         assertTrue(steps.any { it is ProvisionStep.IpTimeout })
         assertTrue(steps.none { it is ProvisionStep.IpOk })
         assertTrue(steps.any { it is ProvisionStep.PortsChecked })

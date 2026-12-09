@@ -146,7 +146,8 @@ class DdnsProvisioner(
             emit(if (okIp != null) ProvisionStep.IpOk(okIp) else ProvisionStep.IpTimeout)
 
             stage = Stage.PORTS
-            emit(ProvisionStep.PortsChecked(backend.checkPorts(created.fullDomain, t.ports)))
+            // Ngay sau khi tạo, DNS (kể cả của máy chủ) có thể còn nhớ 0.0.0.0: kiểm tra bằng IP đầu ghi vừa báo về
+            emit(ProvisionStep.PortsChecked(backend.checkPorts(okIp ?: created.fullDomain, t.ports)))
             emit(ProvisionStep.Done)
         } catch (e: DdnsAuthException) {
             emit(ProvisionStep.Failed(stage, RELOGIN, sub))

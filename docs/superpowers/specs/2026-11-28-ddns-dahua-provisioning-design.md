@@ -174,3 +174,12 @@ Giả định phát hành bằng **file APK** (không qua Google Play). Tạo m�
 - SHA-1 debug: `78:E6:24:EE:80:F4:01:B9:47:75:88:B8:4F:5B:49:D5:01:81:C4:27`
 - SHA-1 release: `22:41:43:BE:E6:17:0F:5C:B9:EC:EE:03:20:23:4C:D1:96:E0:5B:EC`
 - Việc chủ app làm: Google Cloud Console → project chứa client web `756419043785-…` → APIs & Services → Credentials → Create credentials → OAuth client ID → loại **Android**, package `com.scanipcamera.app`, SHA-1 như trên (tạo 2 client: debug và release).
+
+### A.5 Chạy thật từ đầu đến cuối (Task 9, 2026-12-09)
+- Máy: Redmi M2103K19G (Android 13), đầu ghi DHI-XVR4108C-S2 192.168.1.252, NetSDK V3.061.0000002 (17/11/2026).
+- Google Cloud project "Linux VM": đã tạo OAuth client Android `ScanIP Android (debug)` và `ScanIP Android (release)` cho `com.scanipcamera.app`. Màn hình đồng ý OAuth đang ở chế độ **Testing**; đăng nhập bằng toanthangts@gmail.com vẫn chạy.
+- Kết quả: tạo `xvr4108test.cameratrungthuc.com` → ghi mục Dyndns (Address `ddnsvn.cameratuson.com`) → đầu ghi báo IP 14.171.31.105 trong < 1 phút → cổng 37777/8089/554 mở. Mở lại hộp thoại: nhận ra tên miền cũ, có nút dùng lại. Sau thử nghiệm đã ghi trả cấu hình DDNS cũ (`toanthangts`), so khớp từng dòng với bản sao lưu.
+- Lỗi tìm thấy khi chạy thật và đã sửa:
+  1. R8 bỏ tham số kiểu của `TypeToken` → Gson báo "TypeToken must be created with a type argument" (cả debug và release). Thêm luật keep TypeToken trong `proguard-rules.pro`.
+  2. Điện thoại đi IPv6 nên `/api/user/my-ip` trả `ip:null, needs_client_v4:true` → `initial_ip` thành 0.0.0.0. App giờ hỏi `api4.ipify.org` như trang web (`client-ip.js`).
+  3. Kiểm tra port bằng tên miền ngay sau khi tạo bị DNS còn nhớ 0.0.0.0 → máy chủ từ chối ("chỉ IP công cộng"). App giờ kiểm tra bằng IP đầu ghi vừa báo về (lùi về tên miền nếu hết giờ chờ IP).
