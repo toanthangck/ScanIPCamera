@@ -194,3 +194,20 @@
 - `submit` dùng `dyndnsConflict` thay cho `activeOther`.
 - Kết quả cuối: dòng tóm tắt các mục khác đang bật kèm `healthText`.
 - [ ] `:app:testDebugUnitTest :app:assembleDebug` xanh; cài máy thật, mở Cài DDNS trên 192.168.1.252 (chỉ đọc, không bấm Tạo/Dùng lại) chụp bảng. Commit `feat(ddns): show all DVR DDNS entries with live status`.
+
+---
+
+### Task 10: Đọc/ghi KeepAlive, mạng, UPnP (dữ liệu thuần) – spec §11
+**Files:** `DahuaDdnsJson.kt` (thêm `keepAliveMin: Int? = null`, `defaultHostName: String? = null` vào `DahuaDdnsSettings`; `read` đọc `KeepAlive`, `DefaultHostName.HostName`; `apply` ghi `KeepAlive` khi khác null), Create `DahuaNetworkJson.kt` (`data class DvrNetwork(ip, mask, gateway, dns: List<String>, dhcp: Boolean)`, `data class PortMap(service, inner, outer, enabled)`, `data class UpnpInfo(enabled, maps)`, `object DahuaNetworkJson { readNetwork(json): DvrNetwork?; applyDns(json, dns1, dns2): String; readUpnp(json): UpnpInfo? }`, `fun networkWarnings(n): List<String>`), `DdnsHealth.kt` (`fun credsMatch(e: DahuaDdnsSettings, sub: Subdomain): Boolean?`, `fun ownSubdomainFor(e, subs, roots): Subdomain?`).
+Tests: `DahuaDdnsJsonTest` (`read_parses_keepalive_and_default_host`, `apply_sets_keepalive_when_given`, `apply_keeps_keepalive_when_null`), Create `DahuaNetworkJsonTest` (`read_network_eth0`, `apply_dns_keeps_other_fields`, `read_upnp_maps`, `warnings_empty_dns`, `warnings_gateway_other_subnet`, `no_warnings_ok`), `DdnsHealthTest` (`creds_match_and_mismatch`, `own_subdomain_by_fqdn_or_prefix`).
+Commit `feat(ddns): parse keepalive, network and UPnP config`.
+
+### Task 11: NetSDK + Provisioner – spec §11
+**Files:** `DahuaNetSdkManager.kt` (`getNetworkInfo(...)`: Result<Pair<DvrNetwork?, UpnpInfo?>>; `setDns(..., dns1, dns2)`: Result<Unit> đọc lại xác nhận; struct DDNS map `dwAlivePeriod` giây↔phút), `DdnsProvisioner.kt` (`DvrDdnsPort.getNetworkInfo`, `setDns`; `InspectResult.network`, `upnp`, `ownSubs: Map<String, Subdomain>`; `ProvisionPlan.keepAliveMin: Int? = null` truyền vào settings).
+Tests `DdnsProvisionerTest`: `inspect_reports_network_and_own_subs`, `provision_sets_keepalive`.
+Commit `feat(ddns): inspect DVR network/UPnP and own-domain credentials`.
+
+### Task 12: Giao diện – spec §11
+**Files:** `DdnsSetupDialog.kt`, `ScannerScreen.kt`, `ScannerViewModel.kt` (`fixDdnsDvrDns()`).
+Ẩn ô tài khoản/mật khẩu trừ khi `dvrError`; bảng mục DDNS đủ thông số + so khớp máy chủ; thẻ "Mạng đầu ghi" (cảnh báo + nút đặt DNS có xác nhận); UPnP; chọn chu kỳ 1/5/10/30; gợi ý NAT theo bảng cổng.
+Verify: `:app:testDebugUnitTest :app:assembleDebug`; máy thật chỉ đọc. Commit `feat(ddns): full DDNS details, DVR network and UPnP`.

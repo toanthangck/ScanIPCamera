@@ -159,3 +159,11 @@ Bấm 🔍 thì ô tìm kiếm mở ngay dưới thanh tiêu đề, **phía trê
 5. **Kết quả cuối** thêm dòng tóm tắt các đường DDNS khác đang chạy (vd "NO-IP (khách): nhakhach.ddns.net · Trỏ đúng IP hiện tại").
 6. **Chọn mục để ghi** (chủ app yêu cầu thêm, 2026-12-09): "Ghi tên miền CameraTuSon vào mục" Dyndns (mặc định) hoặc NO-IP. Mỗi lựa chọn hiện mục đó đang tắt / đang dùng tên miền CameraTuSon / đang chạy tên miền của khách (chữ đỏ). Ghi đè mục đang chạy tên miền của khách phải xác nhận, kèm cảnh báo đỏ "tên miền … sẽ ngừng cập nhật IP".
    - **Thử thật trên XVR4108 (192.168.1.252):** ghi `xvr4108test.cameratrungthuc.com` vào mục NO-IP (Address `ddnsvn.cameratuson.com`, cổng 80). Khoảng 10 giây sau, tên miền chuyển online. Nhật ký máy chủ: `GET /nic/update host=dynupdate.no-ip.com ua=dhdev Update Client Linux/2.6 dahuatech.com -> 200`. Sau đó đã trả mục NO-IP về như cũ, so khớp từng dòng với bản sao lưu.
+
+## 11. Bổ sung (chủ app duyệt 2026-12-09): đủ thông số DDNS, mạng đầu ghi, sửa chu kỳ và DNS
+1. **Bỏ ô tài khoản/mật khẩu đầu ghi** trong hộp Cài DDNS: dùng tài khoản/mật khẩu đã nhập lúc quét. Chỉ khi đăng nhập đầu ghi lỗi mới hiện ô nhập lại (kèm nút Thử lại).
+2. **Mỗi mục DDNS hiện đủ:** Bật/Tắt, loại, máy chủ:cổng, tên miền, tài khoản, mật khẩu (che, có 👁), **chu kỳ cập nhật** (`KeepAlive`, phút; struct `dwAlivePeriod` là giây), tên miền mặc định Dahua (mục Private), tình trạng trên máy chủ.
+3. **So khớp tài khoản DDNS với máy chủ:** với mục trỏ tới tên miền thuộc tài khoản đang đăng nhập, hiện tài khoản/mật khẩu bên máy chủ (che, 👁, 📋 sao chép) và kết luận "Khớp" hoặc "Sai tài khoản/mật khẩu – đầu ghi sẽ bị từ chối (badauth)".
+4. **Mạng của đầu ghi** (cấu hình `Network`): IP, mặt nạ, gateway, DNS1/DNS2, DHCP. Cảnh báo: DNS trống/0.0.0.0; gateway trống hoặc khác lớp mạng với IP. Nút **"Đặt DNS 8.8.8.8 / 8.8.4.4"** (hỏi xác nhận) ghi vào đầu ghi rồi đọc lại.
+5. **UPnP** (cấu hình `UPnP`): bật/tắt và bảng cổng (dịch vụ, cổng trong → ngoài, bật/tắt). Cổng đóng khi kiểm tra port thì gợi ý mở NAT đúng cổng ngoài → IP:cổng trong.
+6. **Chu kỳ cập nhật** của mục được ghi: chọn 1 / 5 / 10 / 30 phút ở bước ②, mặc định giữ nguyên giá trị đang có trên đầu ghi (không có thì 5).
