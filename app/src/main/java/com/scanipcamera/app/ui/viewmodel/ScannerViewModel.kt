@@ -518,6 +518,23 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Đặt DNS 8.8.8.8 / 8.8.4.4 cho đầu ghi (sau khi thợ xác nhận) rồi đọc lại toàn bộ. */
+    fun fixDdnsDvrDns() {
+        val t = ddnsTarget ?: return
+        viewModelScope.launch {
+            _ddnsInspecting.value = true
+            val r = try {
+                busy {
+                    com.scanipcamera.app.data.ddns.NetSdkDvrPort.setDns(
+                        t, com.scanipcamera.app.data.ddns.DahuaNetworkJson.DEFAULT_DNS1, com.scanipcamera.app.data.ddns.DahuaNetworkJson.DEFAULT_DNS2
+                    )
+                }
+            } finally { _ddnsInspecting.value = false }
+            _userMessage.value = r.fold({ "Đã đặt DNS 8.8.8.8 / 8.8.4.4 cho đầu ghi" }, { it.message ?: "Ghi DNS thất bại" })
+            inspectDdns(t.user, t.pass)
+        }
+    }
+
     fun startDdnsProvision(plan: com.scanipcamera.app.data.ddns.ProvisionPlan) {
         val t = ddnsTarget ?: return
         if (_ddnsRunning.value) return

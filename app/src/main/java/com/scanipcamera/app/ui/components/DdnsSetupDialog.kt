@@ -71,6 +71,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.scanipcamera.app.data.ddns.DahuaDdnsSettings
+import com.scanipcamera.app.data.ddns.DahuaNetworkJson
+import com.scanipcamera.app.data.ddns.DvrNetwork
+import com.scanipcamera.app.data.ddns.UpnpInfo
+import com.scanipcamera.app.data.ddns.credsMatch
+import com.scanipcamera.app.data.ddns.networkWarnings
 import com.scanipcamera.app.data.ddns.DdnsHealth
 import com.scanipcamera.app.data.ddns.DdnsNaming
 import com.scanipcamera.app.data.ddns.DdnsProvider
@@ -104,6 +109,7 @@ fun DdnsSetupDialog(
     suggestedCustomer: String,
     suggestedPhone: String,
     onReinspect: (user: String, pass: String) -> Unit,
+    onFixDns: () -> Unit = {},
     onStart: (ProvisionPlan) -> Unit,
     onRetryWrite: () -> Unit,
     onDismiss: () -> Unit
@@ -117,6 +123,8 @@ fun DdnsSetupDialog(
     var pendingPlan by remember { mutableStateOf<ProvisionPlan?>(null) }
     var showPass by remember { mutableStateOf(false) }
     var slot by remember(device.id) { mutableStateOf(DdnsProvisioner.DAHUA_TYPE) }
+    var keepAlive by remember(device.id) { mutableStateOf<Int?>(null) }
+    var confirmDns by remember { mutableStateOf(false) }
 
     val roots = remember(inspect) { DdnsNaming.orderRoots(inspect?.rootDomains.orEmpty()) }
     LaunchedEffect(roots) { if (rootId == null || roots.none { it.id == rootId }) rootId = DdnsNaming.defaultRootId(roots) }
@@ -157,7 +165,8 @@ fun DdnsSetupDialog(
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // ---------- Bước 1: đầu ghi
                     StepCard(1, "Đầu ghi", done = 1 in doneSteps) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Dùng tài khoản/mật khẩu đã nhập lúc quét; chỉ hỏi lại khi đăng nhập đầu ghi lỗi
+                        if (inspect?.dvrError != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(user, { user = it }, Modifier.weight(1f), singleLine = true, label = { Text("Tài khoản") }, enabled = !running && !inspecting)
                             OutlinedTextField(pass, { pass = it }, Modifier.weight(1.2f), singleLine = true, label = { Text("Mật khẩu") },
                                 visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
@@ -174,9 +183,14 @@ fun DdnsSetupDialog(
                         inspect?.dvrError?.let { ErrorLine(it) }
                         inspect?.backendError?.let { ErrorLine(it) }
                         if (inspect != null && inspect.dvrError == null) {
-                            DdnsEntriesTable(inspect.currentDdns, inspect.health, ownRoots)
+                            DdnsEntriesTable(inspect.currentDdns, inspect.health, ownRoots, inspect.ownSubs)
+                            NetworkSection(inspect.network, inspect.upnp, enabled = !inspecting && !running) { confirmDns = true }
                         }
-                        if (ready && steps.isEmpty()) SlotPicker(slot, inspect?.currentDdns.orEmpty(), ownRoots) { slot = it }
+                        if (ready && steps.isEmpty()) {
+                            SlotPicker(slot, inspect?.currentDdns.orEmpty(), ownRoots) { slot = it }
+                            val current = inspect?.currentDdns.orEmpty().firstOrNull { it.serverType.equals(slot, true) }?.keepAliveMin ?: 5
+                            KeepAlivePicker(keepAlive ?: current) { keepAlive = it }
+                        }
                         if (!inspecting && !running && steps.isEmpty()) {
                             OutlinedButton(onClick = { onReinspect(user, pass) }, modifier = Modifier.align(Alignment.End)) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
@@ -192,7 +206,7 @@ fun DdnsSetupDialog(
                             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("ĐẦU GHI NÀY ĐÃ CÓ TÊN MIỀN", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 Text(existing.fullDomain, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                Button(onClick = { submit(ProvisionPlan(existing.prefix, rootId ?: 0, null, null, reuse = existing, slot = slot)) }, modifier = Modifier.fillMaxWidth()) {
+                                Button(onClick = { submit(ProvisionPlan(existing.prefix, rootId ?: 0, null, null, reuse = existing, slot = slot, keepAliveMin = keepAlive)) }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Dùng lại & ghi vào đầu ghi")
                                 }
                             }
@@ -239,7 +253,7 @@ fun DdnsSetupDialog(
                         InfoRow("Model", device.model)
                         InfoRow("IP WAN", inspect?.wanIp ?: "không xác định")
                         Button(
-                            onClick = { submit(ProvisionPlan(prefix, rootId ?: 0, customer, phone, slot = slot)) },
+                            onClick = { submit(ProvisionPlan(prefix, rootId ?: 0, customer, phone, slot = slot, keepAliveMin = keepAlive)) },
                             enabled = DdnsNaming.isValidPrefix(prefix) && rootId != null,
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) { Text("Tạo & cài vào đầu ghi", fontWeight = FontWeight.Bold) }
@@ -247,7 +261,7 @@ fun DdnsSetupDialog(
 
                     // ---------- Bước 3: tiến độ
                     if (steps.isNotEmpty()) StepCard(3, "Cài đặt & kiểm tra", done = 3 in doneSteps) {
-                        ProgressLines(steps, running, device)
+                        ProgressLines(steps, running, device, inspect?.upnp)
                         if (steps.lastOrNull() is ProvisionStep.Done) {
                             val created = steps.filterIsInstance<ProvisionStep.Created>().lastOrNull()?.sub?.fullDomain
                             inspect?.currentDdns.orEmpty()
@@ -271,6 +285,17 @@ fun DdnsSetupDialog(
                 }
             }
         }
+    }
+
+    if (confirmDns) {
+        AlertDialog(
+            onDismissRequest = { confirmDns = false },
+            icon = { Icon(Icons.Default.Warning, contentDescription = null) },
+            title = { Text("Đặt DNS cho đầu ghi?") },
+            text = { Text("Đầu ghi sẽ dùng DNS 8.8.8.8 và 8.8.4.4. IP, gateway và các cài đặt mạng khác giữ nguyên.") },
+            confirmButton = { Button(onClick = { confirmDns = false; onFixDns() }) { Text("Đặt DNS") } },
+            dismissButton = { TextButton(onClick = { confirmDns = false }) { Text("Huỷ") } }
+        )
     }
 
     pendingPlan?.let { plan ->
@@ -318,7 +343,7 @@ private fun StepLine(state: Int, text: String) = Row(verticalAlignment = Alignme
 }
 
 @Composable
-private fun ProgressLines(steps: List<ProvisionStep>, running: Boolean, device: CameraDevice) {
+private fun ProgressLines(steps: List<ProvisionStep>, running: Boolean, device: CameraDevice, upnp: UpnpInfo? = null) {
     val created = steps.filterIsInstance<ProvisionStep.Created>().lastOrNull()
     if (steps.any { it is ProvisionStep.Creating } || created != null) {
         StepLine(if (created != null) 1 else if (running) 0 else 2, if (created != null) "Tạo tên miền: ${created.sub.fullDomain}" else "Tạo tên miền")
@@ -339,8 +364,12 @@ private fun ProgressLines(steps: List<ProvisionStep>, running: Boolean, device: 
         pc.ports.forEach { (port, open) -> StepLine(if (open) 1 else 2, "Cổng $port từ internet: " + if (open) "MỞ" else "ĐÓNG") }
         val closed = pc.ports.filterValues { !it }.keys
         if (closed.isNotEmpty()) {
-            Text("Cổng ${closed.joinToString(", ")} chưa mở: vào modem/router, mở NAT (Port Forwarding) các cổng này tới ${device.ipv4Address}.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Text("Cổng chưa mở từ internet. Vào modem/router, mở NAT (Port Forwarding):", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+            closed.forEach { p ->
+                val outer = upnp?.maps?.firstOrNull { it.inner == p }?.outer ?: p
+                Text("• Cổng ngoài $outer → ${device.ipv4Address}:$p", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
         }
     }
     (steps.lastOrNull() as? ProvisionStep.Failed)?.let { f ->
@@ -438,7 +467,7 @@ private fun providerName(p: DdnsProvider) = when (p) {
 
 /** Bảng các mục DDNS đọc từ đầu ghi: bật/tắt, nhà cung cấp, máy chủ, tên miền, tài khoản, tình trạng (không hiện mật khẩu). */
 @Composable
-private fun DdnsEntriesTable(entries: List<DahuaDdnsSettings>, health: Map<String, DdnsHealth>, ownRoots: List<String>) {
+private fun DdnsEntriesTable(entries: List<DahuaDdnsSettings>, health: Map<String, DdnsHealth>, ownRoots: List<String>, ownSubs: Map<String, Subdomain>) {
     Text("DDNS TRÊN ĐẦU GHI", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (entries.isEmpty()) { Text("Không đọc được mục DDNS nào", style = MaterialTheme.typography.bodySmall); return }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -471,7 +500,13 @@ private fun DdnsEntriesTable(entries: List<DahuaDdnsSettings>, health: Map<Strin
                     val server = listOf(e.serverHost.takeIf { it.isNotBlank() }?.let { "$it:${e.serverPort}" }, e.username.takeIf { it.isNotBlank() }?.let { "TK: $it" })
                         .filterNotNull().joinToString(" · ")
                     if (server.isNotBlank()) Text(server, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (e.password.isNotEmpty()) SecretRow("Mật khẩu", e.password)
+                    e.keepAliveMin?.let { Text("Cập nhật mỗi $it phút", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    e.defaultHostName?.takeIf { !it.equals(e.domain, true) }?.let {
+                        Text("Tên mặc định Dahua: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (e.enabled && h != null) Text(healthText(h), style = MaterialTheme.typography.bodySmall, color = tone, fontWeight = FontWeight.SemiBold)
+                    ownSubs[e.serverType]?.let { sub -> ServerCreds(e, sub) }
                 }
             }
         }
@@ -504,6 +539,87 @@ private fun SlotPicker(slot: String, entries: List<DahuaDdnsSettings>, ownRoots:
                     Text(note, style = MaterialTheme.typography.bodySmall,
                         color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+        }
+    }
+}
+
+/** Một dòng bí mật: che mặc định, có nút hiện/ẩn và (tuỳ chọn) sao chép. */
+@Composable
+private fun SecretRow(label: String, value: String, copyable: Boolean = false) {
+    var show by remember { mutableStateOf(false) }
+    val clip = LocalClipboardManager.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("$label: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (show) value else "••••••", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+        IconButton(onClick = { show = !show }, modifier = Modifier.size(28.dp)) {
+            Icon(if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = if (show) "Ẩn $label" else "Hiện $label", modifier = Modifier.size(16.dp))
+        }
+        if (copyable) IconButton(onClick = { clip.setText(AnnotatedString(value)) }, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép $label", modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** Tài khoản/mật khẩu DDNS bên máy chủ CameraTuSon và kết luận có khớp với đầu ghi không. */
+@Composable
+private fun ServerCreds(e: DahuaDdnsSettings, sub: Subdomain) {
+    val match = credsMatch(e, sub)
+    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+    Text("Trên máy chủ (${sub.fullDomain})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+    sub.ddnsUsername?.let { Text("Tài khoản: $it", style = MaterialTheme.typography.bodySmall) }
+    sub.ddnsPassword?.let { SecretRow("Mật khẩu", it, copyable = true) }
+    when (match) {
+        true -> Text("✓ Tài khoản/mật khẩu trên đầu ghi khớp máy chủ", style = MaterialTheme.typography.bodySmall, color = OkGreen, fontWeight = FontWeight.SemiBold)
+        false -> Text("✗ Sai tài khoản/mật khẩu: máy chủ sẽ từ chối đầu ghi (badauth)", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+        null -> {}
+    }
+}
+
+/** Mạng của đầu ghi + UPnP: những thứ hay làm DDNS bật mà không cập nhật được. */
+@Composable
+private fun NetworkSection(net: DvrNetwork?, upnp: UpnpInfo?, enabled: Boolean, onFixDns: () -> Unit) {
+    Text("MẠNG CỦA ĐẦU GHI", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (net == null) { Text("Đầu ghi không trả cấu hình mạng", style = MaterialTheme.typography.bodySmall); return }
+    val warnings = networkWarnings(net)
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth(),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (warnings.isEmpty()) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.error)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            InfoRow("IP", "${net.ip} / ${net.mask}" + if (net.dhcp) " (DHCP)" else " (tĩnh)")
+            InfoRow("Gateway", net.gateway.ifBlank { "trống" })
+            InfoRow("DNS", net.dns.filter { it.isNotBlank() }.joinToString(" / ").ifBlank { "trống" })
+            warnings.forEach { ErrorLine(it) }
+            OutlinedButton(onClick = onFixDns, enabled = enabled, modifier = Modifier.align(Alignment.End)) {
+                Text("Đặt DNS ${DahuaNetworkJson.DEFAULT_DNS1} / ${DahuaNetworkJson.DEFAULT_DNS2}")
+            }
+        }
+    }
+    if (upnp != null) {
+        Text("UPnP: " + if (upnp.enabled) "Bật" else "Tắt", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        upnp.maps.forEach { m ->
+            Text("${m.service}: cổng trong ${m.inner} → ngoài ${m.outer}" + if (m.enabled) " · đang ánh xạ" else " · tắt",
+                style = MaterialTheme.typography.bodySmall, color = if (m.enabled) OkGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Chu kỳ đầu ghi gửi IP về máy chủ cho mục sẽ ghi. */
+@Composable
+private fun KeepAlivePicker(value: Int, onPick: (Int) -> Unit) {
+    Text("CHU KỲ CẬP NHẬT IP", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (listOf(1, 5, 10, 30) + value).distinct().sorted().forEach { m ->
+            val sel = m == value
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.selectable(selected = sel, onClick = { onPick(m) }, role = Role.RadioButton)
+            ) {
+                Text("$m phút", Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
             }
         }
     }

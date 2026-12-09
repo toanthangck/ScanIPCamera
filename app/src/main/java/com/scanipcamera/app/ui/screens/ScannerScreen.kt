@@ -1155,6 +1155,7 @@ fun ScannerScreen(
                 suggestedCustomer = project?.customerName.orEmpty(),
                 suggestedPhone = project?.customerPhone.orEmpty(),
                 onReinspect = { u, p -> viewModel.inspectDdns(u, p) },
+                onFixDns = { viewModel.fixDdnsDvrDns() },
                 onStart = { plan -> viewModel.startDdnsProvision(plan) },
                 onRetryWrite = { viewModel.retryDdnsWrite() },
                 onDismiss = { viewModel.closeDdnsSetup() }
