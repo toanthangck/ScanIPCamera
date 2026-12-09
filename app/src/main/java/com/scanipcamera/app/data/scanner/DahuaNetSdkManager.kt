@@ -582,6 +582,7 @@ object DahuaNetSdkManager {
                 putString(target.szDomainName, s.domain)
                 putString(target.szUserName, s.username)
                 putString(target.szUserPsw, s.password)
+                s.keepAliveMin?.let { target.dwAlivePeriod = it * 60 }
                 val ok2 = INetSDK.SetDevConfig(h, FinalVar.SDK_DEV_MULTI_DDNS, -1, arrayOf<Any>(cfg), 5000)
                 if (!ok2) return@withContext Result.failure(Exception("Ghi cấu hình DDNS thất bại (mã lỗi ${lastErrorCode()})"))
                 val verify = readDdnsStruct(h)?.let { c -> structEntries(c).map { toSettings(it) } }.orEmpty()
@@ -592,11 +593,46 @@ object DahuaNetSdkManager {
             } finally { logout(h) }
         }
 
-    private fun readDdnsJson(h: Long): String? = try {
+    private fun readDdnsJson(h: Long): String? = readConfigJson(h, "DDNS")
+
+    /** Đọc một nhóm cấu hình dạng JSON (GetNewDevConfig), null nếu đầu ghi không hỗ trợ. */
+    private fun readConfigJson(h: Long, name: String): String? = try {
         val buf = CharArray(64 * 1024)
         val err: Int? = 0
-        if (INetSDK.GetNewDevConfig(h, "DDNS", -1, buf, buf.size, err, 5000)) String(buf).trimEnd(Char(0)).takeIf { it.contains("table") } else null
+        if (INetSDK.GetNewDevConfig(h, name, -1, buf, buf.size, err, 5000)) String(buf).trimEnd(Char(0)).takeIf { it.contains("table") } else null
     } catch (t: Throwable) { null }
+
+    /** Mạng (IP, gateway, DNS) và UPnP của đầu ghi; mỗi phần null nếu đầu ghi không trả. */
+    suspend fun getNetworkInfo(ip: String, port: Int, user: String, pass: String):
+        Result<Pair<com.scanipcamera.app.data.ddns.DvrNetwork?, com.scanipcamera.app.data.ddns.UpnpInfo?>> = withContext(Dispatchers.IO) {
+        val h = login(ip, port, user, pass)
+        if (h == 0L) return@withContext Result.failure(loginFailure())
+        try {
+            val net = readConfigJson(h, "Network")?.let { com.scanipcamera.app.data.ddns.DahuaNetworkJson.readNetwork(it) }
+            val upnp = readConfigJson(h, "UPnP")?.let { com.scanipcamera.app.data.ddns.DahuaNetworkJson.readUpnp(it) }
+            Result.success(net to upnp)
+        } catch (t: Throwable) {
+            Result.failure(Exception("Lỗi đọc cấu hình mạng: ${t.message}"))
+        } finally { logout(h) }
+    }
+
+    /** Đặt DNS cho card mạng mặc định rồi đọc lại để xác nhận. */
+    suspend fun setDns(ip: String, port: Int, user: String, pass: String, dns1: String, dns2: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val h = login(ip, port, user, pass)
+        if (h == 0L) return@withContext Result.failure(loginFailure())
+        try {
+            val json = readConfigJson(h, "Network") ?: return@withContext Result.failure(Exception("Đầu ghi không cho đọc cấu hình mạng (mã lỗi ${lastErrorCode()})"))
+            val table = com.scanipcamera.app.data.ddns.DahuaNetworkJson.applyDns(json, dns1, dns2).toCharArray()
+            val err: Int? = 0
+            val restart: Int? = 0
+            val ok = INetSDK.SetNewDevConfig(h, "Network", -1, table, table.size.toLong(), err, restart, 5000)
+            val after = readConfigJson(h, "Network")?.let { com.scanipcamera.app.data.ddns.DahuaNetworkJson.readNetwork(it) }
+            if (ok && after?.dns?.take(2) == listOf(dns1, dns2)) Result.success(Unit)
+            else Result.failure(Exception("Ghi DNS thất bại (mã lỗi ${lastErrorCode()})"))
+        } catch (t: Throwable) {
+            Result.failure(Exception("Lỗi ghi DNS: ${t.message}"))
+        } finally { logout(h) }
+    }
 
     private fun readDdnsStruct(h: Long): com.company.NetSDK.SDKDEV_MULTI_DDNS_CFG? = try {
         val cfg = com.company.NetSDK.SDKDEV_MULTI_DDNS_CFG()
@@ -611,7 +647,8 @@ object DahuaNetSdkManager {
 
     private fun toSettings(d: com.company.NetSDK.SDK_DDNS_SERVER_CFG) = com.scanipcamera.app.data.ddns.DahuaDdnsSettings(
         enabled = d.bEnable, serverType = b(d.szServerType), serverHost = b(d.szServerIp), serverPort = d.dwServerPort,
-        domain = b(d.szDomainName), username = b(d.szUserName), password = b(d.szUserPsw)
+        domain = b(d.szDomainName), username = b(d.szUserName), password = b(d.szUserPsw),
+        keepAliveMin = d.dwAlivePeriod.takeIf { it > 0 }?.let { it / 60 }
     )
 
     suspend fun rebootDevice(

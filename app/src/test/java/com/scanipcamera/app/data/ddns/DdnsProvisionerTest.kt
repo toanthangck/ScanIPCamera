@@ -55,6 +55,11 @@ class DdnsProvisionerTest {
         var current = listOf(DahuaDdnsSettings(true, "Dyndns DDNS", "cameratrungthuc.com", 80, "backhoahuong", "backhoahuong", "x"))
         override suspend fun checkLogin(t: DvrTarget) = loginError?.let { Result.failure<Unit>(Exception(it)) } ?: Result.success(Unit)
         override suspend fun getDdnsConfig(t: DvrTarget) = Result.success(current)
+        var network: DvrNetwork? = DvrNetwork("192.168.1.252", "255.255.255.0", "192.168.1.1", listOf("8.8.8.8"), false)
+        var upnp: UpnpInfo? = UpnpInfo(true, listOf(PortMap("TCP", 37777, 37777, false)))
+        var dnsSet: Pair<String, String>? = null
+        override suspend fun getNetworkInfo(t: DvrTarget) = Result.success(network to upnp)
+        override suspend fun setDns(t: DvrTarget, dns1: String, dns2: String): Result<Unit> { dnsSet = dns1 to dns2; return Result.success(Unit) }
         override suspend fun setDdnsConfig(t: DvrTarget, s: DahuaDdnsSettings): Result<Unit> {
             writeError?.let { return Result.failure(Exception(it)) }
             written = s; return Result.success(Unit)
@@ -193,5 +198,20 @@ class DdnsProvisionerTest {
         prov(FakeBackend(), d).provision(target, plan.copy(slot = DdnsProvisioner.NOIP_TYPE)).toList()
         assertEquals("NO-IP DDNS", d.written?.serverType)
         assertEquals("nhaanhhung.cameratuson.com", d.written?.domain)
+    }
+
+    @Test fun inspect_reports_network_and_own_subs() = runTest {
+        val b = FakeBackend(subs = mutableListOf(Subdomain(7, "backhoahuong", "backhoahuong.cameratuson.com", ddnsUsername = "backhoahuong", ddnsPassword = "x")))
+        val d = FakeDvr()
+        val r = prov(b, d).inspect(target)
+        assertEquals(d.network, r.network)
+        assertEquals(d.upnp, r.upnp)
+        assertEquals(7, r.ownSubs["Dyndns DDNS"]?.id)
+    }
+
+    @Test fun provision_sets_keepalive() = runTest {
+        val d = FakeDvr()
+        prov(FakeBackend(), d).provision(target, plan.copy(keepAliveMin = 10)).toList()
+        assertEquals(10, d.written?.keepAliveMin)
     }
 }

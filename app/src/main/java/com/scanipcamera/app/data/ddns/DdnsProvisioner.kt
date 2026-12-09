@@ -22,6 +22,8 @@ interface DvrDdnsPort {
     suspend fun checkLogin(t: DvrTarget): Result<Unit>
     suspend fun getDdnsConfig(t: DvrTarget): Result<List<DahuaDdnsSettings>>
     suspend fun setDdnsConfig(t: DvrTarget, s: DahuaDdnsSettings): Result<Unit>
+    suspend fun getNetworkInfo(t: DvrTarget): Result<Pair<DvrNetwork?, UpnpInfo?>>
+    suspend fun setDns(t: DvrTarget, dns1: String, dns2: String): Result<Unit>
 }
 
 data class DvrTarget(
@@ -40,7 +42,11 @@ data class InspectResult(
     val wanIp: String? = null,
     val backendError: String? = null,
     /** Tình trạng chạy thật của từng mục DDNS đang bật, theo `serverType`. */
-    val health: Map<String, DdnsHealth> = emptyMap()
+    val health: Map<String, DdnsHealth> = emptyMap(),
+    val network: DvrNetwork? = null,
+    val upnp: UpnpInfo? = null,
+    /** Tên miền của tài khoản đang đăng nhập mà từng mục đang trỏ tới (để so khớp tài khoản/mật khẩu DDNS). */
+    val ownSubs: Map<String, Subdomain> = emptyMap()
 )
 
 data class ProvisionPlan(
@@ -50,7 +56,9 @@ data class ProvisionPlan(
     val customerPhone: String?,
     val reuse: Subdomain? = null,
     /** Mục DDNS trên đầu ghi sẽ ghi vào: [DdnsProvisioner.DAHUA_TYPE] (mặc định) hoặc [DdnsProvisioner.NOIP_TYPE]. */
-    val slot: String = DdnsProvisioner.DAHUA_TYPE
+    val slot: String = DdnsProvisioner.DAHUA_TYPE,
+    /** Chu kỳ cập nhật (phút) ghi vào mục; null = giữ nguyên trên đầu ghi. */
+    val keepAliveMin: Int? = null
 )
 
 enum class Stage { CREATE, WRITE, WAIT_IP, PORTS }
@@ -86,6 +94,7 @@ class DdnsProvisioner(
     suspend fun inspect(t: DvrTarget): InspectResult {
         dvr.checkLogin(t).exceptionOrNull()?.let { return InspectResult(dvrError = it.message ?: "Không đăng nhập được đầu ghi") }
         val current = dvr.getDdnsConfig(t).getOrElse { return InspectResult(dvrError = it.message ?: "Không đọc được DDNS của đầu ghi") }
+        val (network, upnp) = dvr.getNetworkInfo(t).getOrNull() ?: (null to null)
         return try {
             val subs = backend.listSubdomains()
             val roots = backend.rootDomains()
@@ -95,12 +104,14 @@ class DdnsProvisioner(
                 existing = subs.firstOrNull { DdnsNaming.noteMatchesDevice(it.notes, t.serial, t.mac) },
                 rootDomains = roots,
                 wanIp = wan,
-                health = healthOf(current, roots.map { it.domain }, wan)
+                health = healthOf(current, roots.map { it.domain }, wan),
+                network = network, upnp = upnp,
+                ownSubs = current.mapNotNull { e -> ownSubdomainFor(e, subs)?.let { e.serverType to it } }.toMap()
             )
         } catch (e: DdnsAuthException) {
-            InspectResult(currentDdns = current, backendError = RELOGIN)
+            InspectResult(currentDdns = current, backendError = RELOGIN, network = network, upnp = upnp)
         } catch (e: Exception) {
-            InspectResult(currentDdns = current, backendError = e.message ?: "Lỗi máy chủ DDNS")
+            InspectResult(currentDdns = current, backendError = e.message ?: "Lỗi máy chủ DDNS", network = network, upnp = upnp)
         }
     }
 
@@ -162,7 +173,7 @@ class DdnsProvisioner(
             val settings = DahuaDdnsSettings(
                 enabled = true, serverType = plan.slot, serverHost = cfg.serverAddress, serverPort = DAHUA_PORT,
                 domain = created.fullDomain, username = cfg.username.ifBlank { created.ddnsUsername ?: created.prefix },
-                password = cfg.token
+                password = cfg.token, keepAliveMin = plan.keepAliveMin
             )
             dvr.setDdnsConfig(t, settings).exceptionOrNull()?.let {
                 emit(ProvisionStep.Failed(Stage.WRITE, it.message ?: "Ghi cấu hình DDNS vào đầu ghi thất bại", created)); return@flow
@@ -214,4 +225,6 @@ object NetSdkDvrPort : DvrDdnsPort {
     override suspend fun checkLogin(t: DvrTarget) = DahuaNetSdkManager.checkLogin(t.ip, t.sdkPort, t.user, t.pass)
     override suspend fun getDdnsConfig(t: DvrTarget) = DahuaNetSdkManager.getDdnsConfig(t.ip, t.sdkPort, t.user, t.pass)
     override suspend fun setDdnsConfig(t: DvrTarget, s: DahuaDdnsSettings) = DahuaNetSdkManager.setDdnsConfig(t.ip, t.sdkPort, t.user, t.pass, s)
+    override suspend fun getNetworkInfo(t: DvrTarget) = DahuaNetSdkManager.getNetworkInfo(t.ip, t.sdkPort, t.user, t.pass)
+    override suspend fun setDns(t: DvrTarget, dns1: String, dns2: String) = DahuaNetSdkManager.setDns(t.ip, t.sdkPort, t.user, t.pass, dns1, dns2)
 }
