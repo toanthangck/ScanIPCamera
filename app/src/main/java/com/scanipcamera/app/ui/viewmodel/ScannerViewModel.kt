@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.scanipcamera.app.data.auth.GoogleAuthManager
+import com.scanipcamera.app.data.config.portMap
 import com.scanipcamera.app.data.auth.GoogleUser
 import com.scanipcamera.app.data.config.CameraConfigService
 import com.scanipcamera.app.data.config.DahuaConfigurator
@@ -516,6 +517,41 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             } finally {
                 _ddnsInspecting.value = false
             }
+        }
+    }
+
+    // ---------------- Đổi cổng Web / SDK / RTSP ----------------
+    private val portChanger by lazy { com.scanipcamera.app.data.config.PortChanger() }
+    private val _portChangeBusy = MutableStateFlow(false)
+    val portChangeBusy: StateFlow<Boolean> = _portChangeBusy.asStateFlow()
+    private val _portChangeError = MutableStateFlow<String?>(null)
+    val portChangeError: StateFlow<String?> = _portChangeError.asStateFlow()
+
+    /** Cổng tương ứng của các thiết bị khác trong danh sách (để cảnh báo trùng khi NAT). */
+    fun otherDevicePorts(d: CameraDevice): List<com.scanipcamera.app.data.config.OtherPorts> = devices.value
+        .filter { it.ipv4Address != d.ipv4Address }
+        .map { com.scanipcamera.app.data.config.OtherPorts(it.ipv4Address, it.portMap()) }
+
+    fun clearPortChangeError() { _portChangeError.value = null }
+
+    /** Ghi cổng mới (dùng tài khoản/mật khẩu đã nhập lúc quét), chờ cổng mới mở rồi cập nhật thẻ. Gọi [onDone] khi thành công. */
+    fun changeDevicePort(d: CameraDevice, kind: com.scanipcamera.app.data.config.PortKind, newPort: Int, onDone: () -> Unit) {
+        if (_portChangeBusy.value) return
+        viewModelScope.launch {
+            _portChangeBusy.value = true
+            _portChangeError.value = null
+            val (u, p) = ddnsDefaultCredentials(d)
+            val r = try { busy { portChanger.changePort(d, kind, newPort, u, p) } } finally { _portChangeBusy.value = false }
+            r.onSuccess {
+                val updated = when (kind) {
+                    com.scanipcamera.app.data.config.PortKind.WEB -> d.copy(httpPort = newPort)
+                    com.scanipcamera.app.data.config.PortKind.SDK -> d.copy(sdkPort = newPort)
+                    com.scanipcamera.app.data.config.PortKind.RTSP -> d.copy(rtspPort = newPort)
+                }
+                scannerManager.updateDeviceState(d, updated)
+                _userMessage.value = "Đã đổi cổng ${kind.label} của ${d.ipv4Address} thành $newPort"
+                onDone()
+            }.onFailure { _portChangeError.value = it.message ?: "Đổi cổng thất bại" }
         }
     }
 
