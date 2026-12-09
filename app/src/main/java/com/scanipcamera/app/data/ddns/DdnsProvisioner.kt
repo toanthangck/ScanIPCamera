@@ -15,6 +15,7 @@ interface DdnsBackend {
     suspend fun checkPorts(host: String, ports: List<Int>): Map<Int, Boolean>
     suspend fun publicLookup(fqdn: String): LookupResult?
     suspend fun resolveA(host: String): List<String>
+    suspend fun updateNotes(id: Int, notes: String)
 }
 
 /** Phía đầu ghi mà [DdnsProvisioner] cần (bản thật bọc [DahuaNetSdkManager]). */
@@ -46,7 +47,9 @@ data class InspectResult(
     val network: DvrNetwork? = null,
     val upnp: UpnpInfo? = null,
     /** Tên miền của tài khoản đang đăng nhập mà từng mục đang trỏ tới (để so khớp tài khoản/mật khẩu DDNS). */
-    val ownSubs: Map<String, Subdomain> = emptyMap()
+    val ownSubs: Map<String, Subdomain> = emptyMap(),
+    /** Tên miền của tài khoản chưa từng nhận IP (tạo trước, chờ gắn vào thiết bị). */
+    val waiting: List<Subdomain> = emptyList()
 )
 
 data class ProvisionPlan(
@@ -106,7 +109,8 @@ class DdnsProvisioner(
                 wanIp = wan,
                 health = healthOf(current, roots.map { it.domain }, wan),
                 network = network, upnp = upnp,
-                ownSubs = current.mapNotNull { e -> ownSubdomainFor(e, subs)?.let { e.serverType to it } }.toMap()
+                ownSubs = current.mapNotNull { e -> ownSubdomainFor(e, subs)?.let { e.serverType to it } }.toMap(),
+                waiting = subs.filter { it.isWaiting }
             )
         } catch (e: DdnsAuthException) {
             InspectResult(currentDdns = current, backendError = RELOGIN, network = network, upnp = upnp)
@@ -179,6 +183,10 @@ class DdnsProvisioner(
                 emit(ProvisionStep.Failed(Stage.WRITE, it.message ?: "Ghi cấu hình DDNS vào đầu ghi thất bại", created)); return@flow
             }
             emit(ProvisionStep.Written)
+            // Gắn tên miền tạo trước: ghi số serial/MAC vào ghi chú để lần sau app nhận ra thiết bị (lỗi thì bỏ qua)
+            if (plan.reuse != null && !DdnsNaming.noteMatchesDevice(plan.reuse.notes, t.serial, t.mac)) {
+                runCatching { backend.updateNotes(created.id, DdnsNaming.buildDeviceNote(t.serial, t.mac)) }
+            }
 
             stage = Stage.WAIT_IP
             val baseline = created.lastUpdatedAt
@@ -218,6 +226,7 @@ class SessionDdnsBackend(private val session: CamDdnsSession) : DdnsBackend {
     override suspend fun checkPorts(host: String, ports: List<Int>) = session.call { checkPorts(host, ports) }
     override suspend fun publicLookup(fqdn: String) = session.api.publicLookup(fqdn)
     override suspend fun resolveA(host: String) = session.api.resolveA(host)
+    override suspend fun updateNotes(id: Int, notes: String) { session.call { updateInfo(id, SubdomainInfoUpdate(notes = notes)) } }
 }
 
 /** Bản thật: đầu ghi Dahua qua NetSDK. */

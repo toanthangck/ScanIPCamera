@@ -113,6 +113,7 @@ fun ScannerScreen(
     var showGoogleSyncDialog by remember { mutableStateOf(false) }
     var showDomains by remember { mutableStateOf(false) }
     var assignDomain by remember { mutableStateOf<com.scanipcamera.app.data.ddns.Subdomain?>(null) }
+    val ddnsPreselect by viewModel.ddnsPreselect.collectAsState()
     var portEdit by remember { mutableStateOf<Pair<com.scanipcamera.app.data.model.CameraDevice, com.scanipcamera.app.data.config.PortKind>?>(null) }
     val portChangeBusy by viewModel.portChangeBusy.collectAsState()
     val portChangeError by viewModel.portChangeError.collectAsState()
@@ -896,6 +897,27 @@ fun ScannerScreen(
         }
 
         // ================= DIALOGS =================
+        assignDomain?.let { sub ->
+            val candidates = devices.filter { it.brand == com.scanipcamera.app.data.model.DeviceBrand.DAHUA }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { assignDomain = null },
+                title = { Text("Gắn ${sub.fullDomain}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Chọn đầu ghi/camera Dahua trong mạng:", style = MaterialTheme.typography.bodySmall)
+                        if (candidates.isEmpty()) Text("Chưa quét thấy thiết bị Dahua nào. Bấm QUÉT MẠNG rồi thử lại.", color = colorScheme.error)
+                        candidates.forEach { d ->
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { assignDomain = null; viewModel.openDdnsSetup(d, sub.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("${d.model} · ${d.ipv4Address}", maxLines = 1) }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { assignDomain = null }) { Text("Huỷ") } }
+            )
+        }
         if (showDomains) {
             DomainsScreen(
                 vm = androidx.lifecycle.viewmodel.compose.viewModel<com.scanipcamera.app.ui.viewmodel.DomainsViewModel>(),
@@ -1180,6 +1202,7 @@ fun ScannerScreen(
                 suggestedPhone = project?.customerPhone.orEmpty(),
                 onReinspect = { u, p -> viewModel.inspectDdns(u, p) },
                 onFixDns = { viewModel.fixDdnsDvrDns() },
+                preselectDomainId = ddnsPreselect,
                 onStart = { plan -> viewModel.startDdnsProvision(plan) },
                 onRetryWrite = { viewModel.retryDdnsWrite() },
                 onDismiss = { viewModel.closeDdnsSetup() }

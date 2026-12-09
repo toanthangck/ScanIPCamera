@@ -476,7 +476,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         .filter { p -> p.devices.any { (d.macAddress.isNotBlank() && it.macAddress.equals(d.macAddress, true)) || it.ipv4Address == d.ipv4Address } }
         .maxByOrNull { it.createdAt }
 
-    fun openDdnsSetup(d: CameraDevice) {
+    private val _ddnsPreselect = MutableStateFlow<Int?>(null)
+    /** Tên miền (chưa nhận IP) chọn sẵn khi mở hộp Cài DDNS từ màn hình "Tên miền của tôi". */
+    val ddnsPreselect: StateFlow<Int?> = _ddnsPreselect.asStateFlow()
+
+    fun openDdnsSetup(d: CameraDevice, preselectDomainId: Int? = null) {
+        _ddnsPreselect.value = preselectDomainId
         if (ddnsSession.account.value == null) {
             ddnsPendingDevice = d
             openDdnsLogin()

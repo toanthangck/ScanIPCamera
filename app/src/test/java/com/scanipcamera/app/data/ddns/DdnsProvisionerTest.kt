@@ -33,6 +33,8 @@ class DdnsProvisionerTest {
         val lookedUp = mutableListOf<String>()
         override suspend fun publicLookup(fqdn: String): LookupResult? { lookedUp += fqdn; return lookups[fqdn] }
         override suspend fun resolveA(host: String): List<String> = aRecords[host] ?: emptyList()
+        var notesUpdate: Pair<Int, String>? = null
+        override suspend fun updateNotes(id: Int, notes: String) { notesUpdate = id to notes }
         override suspend fun listSubdomains(): List<Subdomain> {
             if (authFail) throw DdnsAuthException()
             listCalls++
@@ -213,5 +215,25 @@ class DdnsProvisionerTest {
         val d = FakeDvr()
         prov(FakeBackend(), d).provision(target, plan.copy(keepAliveMin = 10)).toList()
         assertEquals(10, d.written?.keepAliveMin)
+    }
+
+    @Test fun inspect_lists_waiting_domains() = runTest {
+        val w = Subdomain(21, "kho-a", "kho-a.cameratuson.com", healthStatus = "waiting")
+        val b = FakeBackend(subs = mutableListOf(w, Subdomain(22, "x", "x.cameratuson.com", healthStatus = "online")))
+        assertEquals(listOf(21), prov(b, FakeDvr()).inspect(target).waiting.map { it.id })
+    }
+
+    @Test fun provision_reuse_updates_notes() = runTest {
+        val w = Subdomain(21, "kho-a", "kho-a.cameratuson.com", notes = "SN:KHAC", healthStatus = "waiting")
+        val b = FakeBackend(subs = mutableListOf(w))
+        prov(b, FakeDvr()).provision(target, plan.copy(reuse = w)).toList()
+        assertEquals(21 to DdnsNaming.buildDeviceNote(target.serial, target.mac), b.notesUpdate)
+    }
+
+    @Test fun provision_reuse_keeps_matching_notes() = runTest {
+        val w = Subdomain(21, "kho-a", "kho-a.cameratuson.com", notes = DdnsNaming.buildDeviceNote(target.serial, target.mac))
+        val b = FakeBackend(subs = mutableListOf(w))
+        prov(b, FakeDvr()).provision(target, plan.copy(reuse = w)).toList()
+        assertEquals(null, b.notesUpdate)
     }
 }

@@ -110,6 +110,8 @@ fun DdnsSetupDialog(
     suggestedPhone: String,
     onReinspect: (user: String, pass: String) -> Unit,
     onFixDns: () -> Unit = {},
+    /** Tên miền (chưa nhận IP) được chọn sẵn khi mở từ màn hình "Tên miền của tôi". */
+    preselectDomainId: Int? = null,
     onStart: (ProvisionPlan) -> Unit,
     onRetryWrite: () -> Unit,
     onDismiss: () -> Unit
@@ -125,6 +127,7 @@ fun DdnsSetupDialog(
     var slot by remember(device.id) { mutableStateOf(DdnsProvisioner.DAHUA_TYPE) }
     var keepAlive by remember(device.id) { mutableStateOf<Int?>(null) }
     var confirmDns by remember { mutableStateOf(false) }
+    var waitingPick by remember(device.id, preselectDomainId) { mutableStateOf(preselectDomainId) }
 
     val roots = remember(inspect) { DdnsNaming.orderRoots(inspect?.rootDomains.orEmpty()) }
     LaunchedEffect(roots) { if (rootId == null || roots.none { it.id == rootId }) rootId = DdnsNaming.defaultRootId(roots) }
@@ -211,6 +214,33 @@ fun DdnsSetupDialog(
                                 }
                             }
                         }
+                    }
+
+                    // ---------- Tên miền tạo trước, chưa nhận IP: chọn để gắn vào thiết bị này
+                    val waiting = inspect?.waiting.orEmpty()
+                    if (showForm && waiting.isNotEmpty()) StepCard(2, "Gắn tên miền chưa nhận IP", done = false) {
+                        Column(Modifier.selectableGroup()) {
+                            waiting.forEach { w ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .selectable(selected = waitingPick == w.id, onClick = { waitingPick = w.id }, role = Role.RadioButton).padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = waitingPick == w.id, onClick = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(w.fullDomain, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                                        Text(listOfNotNull(w.customerName, w.customerPhone).joinToString(" · ").ifBlank { "Chưa có tên khách" },
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        val pick = waiting.firstOrNull { it.id == waitingPick }
+                        Button(
+                            onClick = { pick?.let { submit(ProvisionPlan(it.prefix, rootId ?: 0, null, null, reuse = it, slot = slot, keepAliveMin = keepAlive)) } },
+                            enabled = pick != null, modifier = Modifier.fillMaxWidth()
+                        ) { Text("Gắn & cài vào đầu ghi", fontWeight = FontWeight.Bold) }
                     }
 
                     // ---------- Bước 2: tên miền
