@@ -95,6 +95,40 @@ class CamDdnsApi(
         }
     }
 
+    // ---------------- Quản lý tên miền ----------------
+    private fun auth() = tokenProvider()
+
+    suspend fun updateInfo(id: Int, body: SubdomainInfoUpdate): Subdomain =
+        parse(call("PUT", "/api/user/subdomain/$id/info", body, auth(), authRequired = true), object : TypeToken<Subdomain>() {})
+
+    /** Gia hạn thêm [months] tháng, hoặc đặt đúng ngày [date] (YYYY-MM-DD), hoặc [clear] bỏ hạn riêng. */
+    suspend fun setCustomerExpiry(id: Int, months: Int? = null, date: String? = null, clear: Boolean = false) {
+        val body = buildMap<String, Any> { months?.let { put("months", it) }; date?.let { put("date", it) }; if (clear) put("clear", true) }
+        call("PUT", "/api/user/subdomain/$id/customer-expiry", body, auth(), authRequired = true)
+    }
+
+    suspend fun expiryHistory(id: Int): List<ExpiryHistoryEntry> =
+        parse(call("GET", "/api/user/subdomain/$id/customer-expiry/history", null, auth(), authRequired = true), object : TypeToken<List<ExpiryHistoryEntry>>() {})
+
+    suspend fun outages(id: Int, days: Int): OutageSummary =
+        parse(call("GET", "/api/user/subdomain/$id/outages?days=$days", null, auth(), authRequired = true), object : TypeToken<OutageSummary>() {})
+
+    suspend fun recent(id: Int, limit: Int = 10): List<RecentEvent> {
+        val o = call("GET", "/api/user/subdomain/$id/recent?limit=$limit", null, auth(), authRequired = true).asJsonObject
+        return parse(o.get("items") ?: com.google.gson.JsonArray(), object : TypeToken<List<RecentEvent>>() {})
+    }
+
+    suspend fun ipLogs(): List<IpLogEntry> =
+        parse(call("GET", "/api/user/logs", null, auth(), authRequired = true), object : TypeToken<List<IpLogEntry>>() {})
+
+    suspend fun checkPortsNow(id: Int) {
+        call("POST", "/api/user/subdomain/$id/check-ports", emptyMap<String, Any>(), auth(), authRequired = true)
+    }
+
+    suspend fun deleteSubdomain(id: Int) {
+        call("DELETE", "/api/user/subdomains/$id", null, auth(), authRequired = true)
+    }
+
     suspend fun rootDomains(): List<RootDomain> =
         parse(call("GET", "/api/user/domains", null, tokenProvider(), authRequired = true), object : TypeToken<List<RootDomain>>() {})
 

@@ -34,8 +34,31 @@ data class Subdomain(
     @SerializedName("ddns_username") val ddnsUsername: String? = null,
     @SerializedName("ddns_password") val ddnsPassword: String? = null,
     val notes: String? = null,
-    @SerializedName("last_updated_at") val lastUpdatedAt: String? = null
+    @SerializedName("last_updated_at") val lastUpdatedAt: String? = null,
+    // --- Thêm cho màn hình quản lý tên miền ---
+    @SerializedName("health_status") val healthStatus: String? = null,
+    @SerializedName("health_message") val healthMessage: String? = null,
+    @SerializedName("customer_name") val customerName: String? = null,
+    @SerializedName("customer_phone") val customerPhone: String? = null,
+    @SerializedName("customer_email") val customerEmail: String? = null,
+    @SerializedName("device_model") val deviceModel: String? = null,
+    @SerializedName("check_ports") val checkPorts: String? = null,
+    @SerializedName("created_at") val createdAt: String? = null,
+    @SerializedName("previous_ip") val previousIp: String? = null,
+    @SerializedName("ip_changed_at") val ipChangedAt: String? = null,
+    @SerializedName("notify_owner_email") val notifyOwnerEmail: Boolean = true,
+    @SerializedName("notify_owner_tg") val notifyOwnerTg: Boolean = true,
+    @SerializedName("notify_cust_email") val notifyCustEmail: Boolean = true,
+    @SerializedName("notify_cust_tg") val notifyCustTg: Boolean = true,
+    @SerializedName("customer_expires_at") val customerExpiresAt: String? = null,
+    @SerializedName("customer_expiry_status") val customerExpiryStatus: String? = null,
+    @SerializedName("customer_days_left") val customerDaysLeft: Int? = null,
+    @SerializedName("expires_at") val planExpiresAt: String? = null,
+    @SerializedName("root_domain") val rootDomain: RootDomain? = null
 ) {
+    /** Tên miền chưa từng nhận IP từ thiết bị (máy chủ báo `waiting`): có thể gắn vào thiết bị. */
+    val isWaiting: Boolean get() = healthStatus == "waiting"
+
     override fun toString(): String = "Subdomain(id=$id, fullDomain=$fullDomain, currentIp=$currentIp, status=$status)"
 }
 
@@ -80,3 +103,49 @@ data class AccountInfo(
     val used: Int,
     val hostnameLimit: Int?
 )
+
+/** Body `PUT /api/user/subdomain/{id}/info`: trường null không gửi (giữ nguyên trên máy chủ). */
+data class SubdomainInfoUpdate(
+    @SerializedName("customer_name") val customerName: String? = null,
+    @SerializedName("customer_phone") val customerPhone: String? = null,
+    @SerializedName("device_model") val deviceModel: String? = null,
+    val notes: String? = null,
+    @SerializedName("check_ports") val checkPorts: String? = null,
+    @SerializedName("customer_email") val customerEmail: String? = null,
+    @SerializedName("notify_owner_email") val notifyOwnerEmail: Boolean? = null,
+    @SerializedName("notify_owner_tg") val notifyOwnerTg: Boolean? = null,
+    @SerializedName("notify_cust_email") val notifyCustEmail: Boolean? = null,
+    @SerializedName("notify_cust_tg") val notifyCustTg: Boolean? = null
+)
+
+data class OutagePeriod(val start: String?, val end: String?, val ongoing: Boolean = false, val duration: String? = null)
+data class OutageLongest(val duration: String?, val start: String?)
+data class OutageSummary(
+    val tracked: Boolean = true,
+    val days: Int = 7,
+    val count: Int = 0,
+    val total: String? = null,
+    val longest: OutageLongest? = null,
+    val items: List<OutagePeriod> = emptyList(),
+    val message: String? = null
+)
+
+/** Một mục "Gần đây": kind = ongoing | outage | ip. */
+data class RecentEvent(
+    val kind: String, val start: String? = null, val end: String? = null, val duration: String? = null,
+    val at: String? = null, val old: String? = null, val new: String? = null
+)
+
+data class IpLogEntry(
+    val id: Int = 0,
+    @SerializedName("subdomain_id") val subdomainId: Int? = null,
+    @SerializedName("old_ip") val oldIp: String? = null,
+    @SerializedName("new_ip") val newIp: String? = null,
+    @SerializedName("client_ip") val clientIp: String? = null,
+    @SerializedName("user_agent") val userAgent: String? = null,
+    val status: String = "",
+    val message: String? = null,
+    @SerializedName("created_at") val createdAt: String? = null
+)
+
+data class ExpiryHistoryEntry(val at: String?, val by: String?, val detail: String?)

@@ -159,6 +159,77 @@ class CamDdnsApiTest {
         assertEquals("/resolve?name=k.ddns.net&type=A", server.takeRequest().path)
     }
 
+    @Test fun list_parses_extended_fields() = runTest {
+        server.enqueue(json(200, """[{"id":13,"subdomain_prefix":"xvr4108test","full_domain":"xvr4108test.cameratrungthuc.com","current_ip":"14.171.31.105",
+            "status":"active","health_status":"waiting","health_message":"Chờ camera kết nối","customer_name":"Anh Hùng","customer_phone":"0912",
+            "customer_email":"a@b.vn","device_model":"XVR","check_ports":"37777,80","created_at":"2026-12-09T12:49:00","previous_ip":"0.0.0.0",
+            "notify_owner_email":true,"notify_owner_tg":false,"notify_cust_email":false,"notify_cust_tg":true,
+            "customer_expires_at":"2027-01-09T16:59:59","customer_expiry_status":"active","customer_days_left":30,
+            "root_domain":{"id":1,"domain":"cameratrungthuc.com","is_active":true}}]"""))
+        val s = api.listSubdomains().single()
+        assertEquals("waiting", s.healthStatus); assertTrue(s.isWaiting)
+        assertEquals("Anh Hùng", s.customerName); assertEquals("a@b.vn", s.customerEmail)
+        assertEquals(false, s.notifyOwnerTg); assertEquals(true, s.notifyCustTg)
+        assertEquals(30, s.customerDaysLeft); assertEquals("cameratrungthuc.com", s.rootDomain?.domain)
+    }
+
+    @Test fun update_info_body() = runTest {
+        server.enqueue(json(200, """{"id":13,"subdomain_prefix":"a","full_domain":"a.cameratuson.com","status":"active"}"""))
+        api.updateInfo(13, SubdomainInfoUpdate(customerEmail = "a@b.vn", notifyCustEmail = true))
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method); assertEquals("/api/user/subdomain/13/info", req.path)
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("\"customer_email\":\"a@b.vn\"")); assertTrue(body.contains("\"notify_cust_email\":true"))
+        assertTrue(!body.contains("customer_name"))
+    }
+
+    @Test fun set_expiry_months_body() = runTest {
+        server.enqueue(json(200, """{"customer_expires_at":"2027-03-09T16:59:59","customer_expiry_status":"active","customer_days_left":89,"capped":false}"""))
+        api.setCustomerExpiry(13, months = 3)
+        val req = server.takeRequest()
+        assertEquals("/api/user/subdomain/13/customer-expiry", req.path)
+        assertTrue(req.body.readUtf8().contains("\"months\":3"))
+    }
+
+    @Test fun set_expiry_error_detail() = runTest {
+        server.enqueue(json(400, """{"detail":"Hạn dùng của khách không được vượt hạn gói (01/12/2033)"}"""))
+        try { api.setCustomerExpiry(13, date = "2040-01-01"); fail() } catch (e: DdnsApiException) {
+            assertEquals("Hạn dùng của khách không được vượt hạn gói (01/12/2033)", e.message)
+        }
+    }
+
+    @Test fun outages_parse() = runTest {
+        server.enqueue(json(200, """{"tracked":true,"days":7,"count":2,"total_s":5400,"total":"1 giờ 30 phút","longest":{"duration":"1 giờ","start":"2026-12-08T01:00:00"},
+            "items":[{"start":"2026-12-08T01:00:00","end":"2026-12-08T02:00:00","ongoing":false,"duration":"1 giờ"}]}"""))
+        val o = api.outages(13, 7)
+        assertTrue(o.tracked); assertEquals(2, o.count); assertEquals("1 giờ 30 phút", o.total); assertEquals("1 giờ", o.longest?.duration)
+        assertEquals(1, o.items.size); assertEquals("/api/user/subdomain/13/outages?days=7", server.takeRequest().path)
+    }
+
+    @Test fun outages_untracked() = runTest {
+        server.enqueue(json(200, """{"tracked":false,"days":7,"message":"Đầu ghi chỉ báo khi đổi IP nên không theo dõi được mất kết nối."}"""))
+        val o = api.outages(13, 7)
+        assertTrue(!o.tracked); assertEquals("Đầu ghi chỉ báo khi đổi IP nên không theo dõi được mất kết nối.", o.message)
+    }
+
+    @Test fun recent_parse() = runTest {
+        server.enqueue(json(200, """{"tracked":true,"items":[{"kind":"ongoing","start":"2026-12-09T10:00:00","duration":"5 phút"},{"kind":"ip","at":"2026-12-08T10:00:00","old":"1.1.1.1","new":"2.2.2.2"}]}"""))
+        val r = api.recent(13, 10)
+        assertEquals(listOf("ongoing", "ip"), r.map { it.kind }); assertEquals("2.2.2.2", r[1].new)
+    }
+
+    @Test fun logs_parse() = runTest {
+        server.enqueue(json(200, """[{"id":9,"subdomain_id":13,"old_ip":"0.0.0.0","new_ip":"14.171.31.105","client_ip":"14.171.31.105","user_agent":"dhdev","status":"success","message":"good","created_at":"2026-12-09T14:39:57"}]"""))
+        val l = api.ipLogs().single()
+        assertEquals(13, l.subdomainId); assertEquals("14.171.31.105", l.newIp); assertEquals("success", l.status)
+    }
+
+    @Test fun delete_path() = runTest {
+        server.enqueue(json(200, """{"status":"ok"}"""))
+        api.deleteSubdomain(13)
+        val req = server.takeRequest(); assertEquals("DELETE", req.method); assertEquals("/api/user/subdomains/13", req.path)
+    }
+
     @Test fun network_error_message() = runTest {
         server.shutdown()
         try { api.rootDomains(); fail() } catch (e: DdnsApiException) { assertEquals("Không kết nối được máy chủ DDNS", e.message) }
